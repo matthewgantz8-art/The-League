@@ -1,6 +1,6 @@
 {
   "name": "the-league-hardwood",
-  "version": "2.6.8",
+  "version": "2.6.9",
   "private": true,
   "engines": {"node": ">=20"},
   "scripts": {"start":"node server.cjs","test":"node tests/run.cjs"}

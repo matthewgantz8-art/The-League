@@ -4706,8 +4706,11 @@ function searchLeague(term) {
 
 let drill = 0,
   practiceAthlete = 0
-const usesHalves = () => mode !== 'Practice' && mode !== 'Blacktop' && match.every(isCollege)
+// Ranked uses one clock across all leagues. Keep college court and shot clock rules.
+const rankedQuarterSeconds = 4 * 60
+const usesHalves = () => !duel?.ranked && mode !== 'Practice' && mode !== 'Blacktop' && match.every(isCollege)
 function gamePeriodSeconds() {
+  if (duel?.ranked) return rankedQuarterSeconds
   return usesHalves() ? (duel ? 480 : cfg.halfLen || 480) : cfg.len || 120
 }
 const periodOpts = [
@@ -8765,7 +8768,7 @@ function kickoff(workout = false) {
     lock: mode === 'Road to Greatness' && !workout,
     n: count,
     period: 1,
-    periods: col ? 2 : 4,
+    periods: col && !duel?.ranked ? 2 : 4,
     periodLength,
     time: periodLength,
     shot: 35,
@@ -9067,12 +9070,12 @@ let input2 = {},
   axes2 = [0, 0]
 const pressed = (s) => (s ? input2 : keys)
 function moveInput(s = 0) {
-  let k = pressed(s),
-    ax = s ? axes2 : axes,
-    x = +!!k.KeyD - +!!k.KeyA + ax[0],
+  return movementAxes(pressed(s), s ? axes2 : axes, s && duel ? duel.remoteYaw || 0 : g.viewYaw || 0)
+}
+function movementAxes(k, ax, a) {
+  let x = +!!k.KeyD - +!!k.KeyA + ax[0],
     z = +!!k.KeyS - +!!k.KeyW + ax[1],
-    n = motionMath.max(1, motionMath.hypot(x, z)),
-    a = s && duel ? duel.remoteYaw || 0 : g.viewYaw || 0
+    n = motionMath.max(1, motionMath.hypot(x, z))
   return [
     (x * motionMath.cos(a) + z * motionMath.sin(a)) / n,
     (z * motionMath.cos(a) - x * motionMath.sin(a)) / n,
@@ -9097,7 +9100,7 @@ function updateArcWindow(p, zone) {
   }
   zone.width = zone.arcWidth * (1 - 0.08 * coverage)
 }
-function timingZone(p) {
+function timingZone(p, floater = g.floater) {
   let d = dist(p, target(p.s)),
     ft = !!g.ft || (g.pr && drill === 1),
     three = !ft && beyond(p),
@@ -9111,7 +9114,7 @@ function timingZone(p) {
     ? 0.66
     : lay
       ? 0.49
-      : g.floater
+      : floater
         ? 0.56
         : 0.621 + 0.0014 * (79 - skill) + 0.055 * moving + 0.04 * fatigue + (p.move > 0 ? 0.045 : 0)
   let width =
@@ -9135,6 +9138,12 @@ function timingZone(p) {
   // making every jumper. Keep the existing difficulty and corner penalty.
   if (!ft && !lay && g.passFrom && g.passFrom !== p && g.handlerTime < 0.55 && p.move <= 0)
     width *= 1 + (p.tools?.catchShot || 0) * (1 - moving) * (1 - g.handlerTime / 0.55)
+  // Give a set shooter a few more milliseconds on each side of the cue.
+  // Scale the existing window so closeouts, fatigue and range still matter.
+  if (duel?.ranked && manual(p) && !ft && !lay) {
+    const space = clamp((gap - 0.75) / 1.3, 0, 1)
+    width *= 1 + (three ? 0.03 + 0.07 * space : 0.04 * space)
+  }
   const zone = { aim, width, range: aim * 1.31, moving, corner }
   if (three) {
     zone.arcWidth = width
@@ -9143,7 +9152,7 @@ function timingZone(p) {
   return zone
 }
 
-function action(code, down, s = 0) {
+function action(code, down, s = 0, remoteHold) {
   let k = pressed(s)
   k[code] = down
   if (!g || g.paused || g.ended || (s && !g.local)) return
@@ -9200,18 +9209,15 @@ function action(code, down, s = 0) {
       g.floater = code === 'KeyF' || k.Float
       g.zoneShot = timingZone(p)
       g.feedback = null
-    } else if (o === p && !down && g.meter && g.trigger === code)
-      shoot(
-        p,
-        motionMath.max(
-          g.charge,
-          motionMath.min(
-            1.16,
-            (performance.now() - g.startMeter) * 0.001 * (cfg.release || 1) * (cfg.pace || 1),
-          ),
-        ),
-      )
-    else if (o !== p && down && !g.ft && !g.pr && p.jt <= 0) {
+    } else if (o === p && !down && g.meter && g.trigger === code) {
+      // Online timing uses a monotonic button duration on both seats.
+      // Physics catch-up steps after a slow frame must not advance a release.
+      const elapsed = performance.now() - g.startMeter
+      const hold = duel && s && Number.isFinite(remoteHold) && remoteHold >= 0 &&
+        remoteHold <= 1160 && motionMath.abs(remoteHold - elapsed) <= 55 ? remoteHold : elapsed
+      const time = clamp(hold * 0.001 * (cfg.release || 1) * (cfg.pace || 1), 0, 1.16)
+      shoot(p, duel ? time : motionMath.max(g.charge, time))
+    } else if (o !== p && down && !g.ft && !g.pr && p.jt <= 0) {
       jump(p, 0.66)
       p.block = 0.5
     }
@@ -9826,6 +9832,17 @@ function shoot(p, timing) {
   let timingBonus = human
     ? 0.435 * motionMath.exp(-0.34 * margin ** 2) - 0.355 * clamp((margin - 1.2) / 3.4, 0, 1)
     : difficulty() * 0.036 + (three ? 0.072 : 0.031)
+  // A small reward near the center of a clean three, under the usual cap.
+  if (duel?.ranked && human && three && !ft) {
+    const look = clamp((gap - 1) / 1.05, 0, 1) * clamp(1 - depth / 2, 0, 1)
+    timingBonus += 0.02 * look * motionMath.exp(-0.88 * margin ** 2)
+    // Soften a fraction of real closeout pressure for a well-timed release.
+    // Leave the meter, green threshold, blocks and open-shot ceiling alone.
+    if (contest > 0 && gap < 1.85 && depth < 2 && margin < 4) {
+      const closeout = clamp((1.85 - gap) / 0.95, 0, 1) * clamp((2 - depth) / 1.25, 0, 1)
+      timingBonus += 0.18 * motionMath.min(contest, 0.26) * closeout * motionMath.exp(-0.16 * margin ** 2)
+    }
+  }
   let chance =
     base +
     timingBonus +
@@ -10356,9 +10373,23 @@ function recoverBall26(f, o) {
 function startScreen(handler) {
   const s = handler.s,
     d = dir(s)
-  const side = motionMath.abs(handler.z) > 1.4 ? -motionMath.sign(handler.z) : handler.hand || 1
-  const x = clamp(handler.x + d * 1.16 + handler.vx * 0.17, -g.rim + 0.4, g.rim - 0.4)
-  const z = clamp(handler.z + side * 0.69 + handler.vz * 0.16, -6.31, 6.31)
+  const middle = motionMath.abs(handler.z) > 1.4 ? -motionMath.sign(handler.z) : handler.hand || 1
+  const side = g.n === 5 && motionMath.abs(handler.vz) > 1.45 && motionMath.abs(handler.z) < 4.7
+    ? motionMath.sign(handler.vz) : middle
+  let x = handler.x + d * 1.16 + handler.vx * 0.17,
+    z = handler.z + side * 0.69 + handler.vz * 0.16
+  // Meet the defender's shoulder on the wing, where a fixed downcourt
+  // offset would put the pick directly in the ball handler's driving lane.
+  const guard = g.n === 5 && !g.pr && opponent(handler)
+  if (guard && dist(handler, guard) < 1.95 && (guard.x - handler.x) * d > 0.14) {
+    const depth = g.rim - d * handler.x,
+      range = motionMath.max(1, norm2(depth, handler.z))
+    x = handler.x + d * clamp(d * (guard.x - handler.x) + 0.34 + side * 0.31 * handler.z / range, 0.91, 1.63)
+      + handler.vx * 0.13
+    z = guard.z + side * 0.72 * depth / range + handler.vz * 0.13
+  }
+  x = clamp(x, -g.rim + 0.4, g.rim - 0.4)
+  z = clamp(z, -6.31, 6.31)
   let screener,
     cost = Infinity
   for (const q of on(s)) {
@@ -10384,30 +10415,61 @@ function startScreen(handler) {
   }
   g.screen = 3.72
   g.picker = screener
-  g.nextAction = g.t + 4.45
+  g.nextAction = g.t + (g.n === 5 ? 4.08 : 4.45)
   return true
+}
+// Pick a catch spot once per action. Avoid sending a popper directly to a
+// teammate's wing or changing destinations every time a defender closes.
+function arcSpot269(p, preferred) {
+  const radius = col3() + 0.55
+  let best = Infinity, spot
+  for (const z of [-5.55, -4.1, -2.45, -1.2, 0, 1.2, 2.45, 4.1, 5.55]) {
+    const x = dir(p.s) * (g.rim - motionMath.sqrt(radius * radius - z * z))
+    let cost = motionMath.abs(z - preferred) * 0.33 + norm2(p.x - x, p.z - z) * 0.32
+    for (const q of g.ps) {
+      if (q === p) continue
+      const gap = norm2(q.x - x, q.z - z)
+      cost += q.s === p.s ? motionMath.max(0, 3.08 - gap) * 1.54 : motionMath.max(0, 2.26 - gap) * 0.72
+    }
+    if (cost < best) {
+      best = cost
+      spot = { x, z }
+    }
+  }
+  return spot
 }
 function startCut(handler) {
   let cutter,
+    flare,
     best = -Infinity
   const rim = target(handler.s)
   for (const q of on(handler.s)) {
-    if (q === handler || manual(q) || dist(q, rim) < 3.3 || dist(q, rim) > 9.5) continue
+    const range = dist(q, rim)
+    if (q === handler || manual(q) || range < 3.3 || range > 9.5) continue
     const guard = opponent(q)
-    const denied = dist(q, rim) - dist(guard, rim) < 0.55
+    const denied = range - dist(guard, rim) < 0.55,
+      gap = dist(q, guard)
+    // An overplay invites a backdoor cut. When the defender is already
+    // sitting in the lane, sell the cut before breaking back to the arc.
+    const laneGap = motionMath.abs((guard.x - q.x) * q.z + (guard.z - q.z) * (rim.x - q.x)) / range
+    const show = g.n === 5 && !denied && laneGap < 0.5 && gap < 2.25 && q.shoot >= q.finish - 5
     const grade =
       (q === g.passFrom ? 2 : 0) +
       (q.z * handler.z < 0 ? 1.2 : 0) +
       (denied ? 1.7 : 0) +
-      (q.finish + q.speed) * 0.042 -
+      ((show ? q.shoot : q.finish) + q.speed) * 0.042 -
+      (g.n === 5 && gap > 2.25 ? 2.45 : 0) -
       motionMath.abs(q.z) * 0.12
     if (grade > best) {
       best = grade
       cutter = q
+      flare = show
     }
   }
   if (!cutter) return false
-  g.pattern = { cutter, side: motionMath.sign(cutter.z) || 1, since: g.t }
+  const side = motionMath.sign(cutter.z) || 1
+  g.pattern = { cutter, side, since: g.t }
+  if (flare) g.pattern.outlet = arcSpot269(cutter, cutter.z + side * 1.43)
   g.nextAction = g.t + 2.75
   return true
 }
@@ -10449,8 +10511,11 @@ function teamRead() {
     const q = a.screener
     if (!a.planted && dist(q, a) < 0.48 && norm2(q.vx, q.vz) < 1.95) a.planted = g.t
     const used = d * (a.handler.x - a.x) > 0.32 || dist(a.handler, a) > 2.36
-    if (g.t - a.since > 1.95 || (a.planted && g.t - a.planted > (used ? 0.32 : 0.81))) {
+    const giveUp = g.n === 5 ? 2.3 : 1.95
+    const hold = used ? 0.32 : g.n === 5 ? 0.94 : 0.81
+    if (g.t - a.since > giveUp || (a.planted && g.t - a.planted > hold)) {
       a.roll = true
+      if (a.pop && g.n === 5) a.outlet = arcSpot269(q, a.z - a.side * 2.88)
       g.screen = 1.73
     }
     // Switch like-sized assignments as the screen is met. Slower
@@ -10529,11 +10594,13 @@ function supportSpot(p, o, rim) {
     a = g.pattern
   if (a?.screener === p) {
     if (!a.roll) return [a.x, a.z, a.planted ? 0 : 5.91]
+    if (a.outlet) return [a.outlet.x, a.outlet.z, 5.38]
     if (a.pop) return [rim.x - d * (col3() - 0.65), -a.side * 3.69, 5.38]
     return [rim.x - d * 1.18, -a.side * 1.18, 5.67]
   }
   if (a?.cutter === p) {
     let left = g.t - a.since
+    if (a.outlet && left > 0.48) return [a.outlet.x, a.outlet.z, 5.63]
     if (left < 1.44) return [rim.x - d * 1.02, a.side * 0.55, 5.85]
     return [rim.x - d * 1.25, -a.side * 6.57, 5.2]
   }
@@ -10551,6 +10618,11 @@ function supportSpot(p, o, rim) {
     m = 1.17
   }
   if (j >= 3 && (style === 1 || p.shoot >= p.finish)) z = side * 6.94
+  // Lift the weak-side corner before a cutter comes through the paint.
+  if (g.n === 5 && a?.cutter && !a.outlet && j >= 3 && side === -a.side && g.t - a.since > 0.91) {
+    m = 3.85
+    z = side * 6.28
+  }
   if (j === 1 || j === 2) {
     if (driving) {
       z = side * 4.86
@@ -10616,7 +10688,8 @@ function readPass(o, goal) {
     }
     if (crowded || gap < 0.73 || (lane < 0.38 && len < 17)) continue
     let range = dist(q, goal),
-      roller = q === g.pattern?.cutter || (q === g.pattern?.screener && g.pattern.roll)
+      roller = !g.pattern?.outlet &&
+        (q === g.pattern?.cutter || (q === g.pattern?.screener && g.pattern.roll))
     let grade =
       motionMath.min(gap, 3.54) * 1.36 +
       (range < 2.57 ? 2.16 : 0) +
@@ -10920,7 +10993,7 @@ function endPeriod() {
   }
   careerShift()
   g.dead = 1.25
-  flash(g.period > g.periods ? 'Overtime' : (g.col ? 'Half ' : 'Quarter ') + g.period)
+  flash(g.period > g.periods ? 'Overtime' : (g.periods === 2 ? 'Half ' : 'Quarter ') + g.period)
   sound('buzz')
 }
 function step(dt) {
@@ -12298,6 +12371,15 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     (g.pro ? 1.155 : g.col ? 1.104 : 1) *
     tiring *
     (p.follow > 0 ? 0.25 : 1)
+  // Match the athlete's school even on mixed courts. Apply the same curve
+  // to CPU and stick targets, leaving walks, shuffles and gathers alone.
+  const schoolRun =
+    isHS(g.teams[p.s]) && !motion && !grip && !planting && !diving && p.follow <= 0 &&
+    p.pendingReach <= 0 && !g.inbound && !g.ft && !g.check && !g.tip
+      ? easeMotion((inputSpeed - 2.65) / 1.6)
+      : 0
+  // Four percent at a run, tapering to two percent at full sprint.
+  if (schoolRun) factor *= 1 + schoolRun * (0.04 - 0.02 * easeMotion((inputSpeed - 4.9) / 1.5))
   if (p.runRole < 0 && !motion && inputSpeed > 6.48 * 0.99)
     factor *= (6.48 * 0.99) / inputSpeed
   if (stance) {
@@ -12329,7 +12411,8 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
       !stance && !diving && !planting && !motion && p.follow <= 0 && !p.jt && !p.land
         ? 0.075 * easeMotion(1 - sp / 4) * (1 - brake) * (1 - cut)
         : 0
-    const start = (10.1 + 0.053 * p.speed - 5.15 * speedLoad) * (1 + pushOff) * p.firstStep
+    const start =
+      (10.1 + 0.053 * p.speed - 5.15 * speedLoad) * (1 + pushOff) * p.firstStep * (1 + 0.04 * schoolRun)
     const stopping = 17.05 + 2.17 * agility + speedLoad * 1.17
     const braking = brake * (1 - 0.24 * cut)
     const lateral = 1 - cut * (0.34 - 0.22 * agility)
@@ -18610,10 +18693,10 @@ function partyBadge(id, who, format) {
    <div class="partyFormat">${esc(format)}</div>
  </section>`
 }
-function formatName(size) {
-  return size === 1
-    ? '1v1  /  Half court  ·  First to 21'
-    : '5v5  /  Full court  ·  1 min quarters / 8 min college halves'
+function formatName(size, ranked) {
+  if (size === 1) return '1v1  /  Half court  ·  First to 21'
+  return '5v5  /  Full court  ·  ' +
+    (ranked ? rankedQuarterSeconds / 60 + ' min quarters' : '1 min quarters / 8 min college halves')
 }
 function showParty(d) {
   const id = d.teams[0],
@@ -18623,7 +18706,7 @@ function showParty(d) {
     ranked ? 'Finding an opponent' : 'Private room',
     ranked ? 'Ranked matchmaking' : 'Play with a friend',
     `<div class="partyLayout">
- ${partyBadge(id, who, formatName(d.size))}
+ ${partyBadge(id, who, formatName(d.size, ranked))}
  <section class="partyDesk partyWait">
  <div class="partyStatus"><span class="pulseDot"></span>${ranked ? 'Searching' : 'Waiting for player two'}</div>
  ${
@@ -18731,7 +18814,7 @@ async function lobbyPage(kind) {
       $('partyTeam').innerHTML = partyBadge(
         id,
         profile.tag,
-        join ? 'Host chooses format' : formatName(+$('netSize').value),
+        join ? 'Host chooses format' : formatName(+$('netSize').value, ranked),
       )
     }
     if (join)
@@ -18893,7 +18976,7 @@ const privateRules26 = Object.freeze({
   helpBack: 1,
   fatigue: 1,
 })
-const rankedRules26 = Object.freeze({ ...privateRules26, assist: 0, helpBack: 0 })
+const rankedRules26 = Object.freeze({ ...privateRules26, len: rankedQuarterSeconds, assist: 0, helpBack: 0 })
 function rankedSettingLocked(key) {
   return !!duel?.ranked && Object.hasOwn(rankedRules26, key)
 }
@@ -19015,7 +19098,18 @@ function netInput(code, down, s = 0) {
   }
   if (code === 'KeyT') return
   if (!d.side) return action(code, down, 0)
+  if (down === !!d.keys[code]) return
   d.keys[code] = down
+  if (code === 'Space' || code === 'KeyF') {
+    const p = g.owner
+    if (down && !g.meter && (!d.pull || d.pull.up) && p && p === mine(1) && p.jt <= 0.15 &&
+        !g.clear && !g.tip && !g.inbound && !g.check && !(g.dead > 0) && !g.feedback?.pending) {
+      d.pull = {
+        p, code, start: performance.now(), id: d.seq + 1,
+        zone: timingZone(p, code === 'KeyF' || !!d.keys.Float),
+      }
+    }
+  }
   sendControls(d, true)
 }
 const onlineInputs = [
@@ -19028,10 +19122,32 @@ const onlineInputs = [
 ]
 function sendControls(d, force = false) {
   const now = performance.now()
-  if (!force && now - (d.lastSent || 0) < 80) return
+  const x = axes[0], z = axes[1], yaw = g.viewYaw || 0
+  if (!force && d.lastSent != null) {
+    // Send the first stick movement and the stop immediately. Coalesce small
+    // analog changes and keep refreshing held controls in case of a lost send.
+    const idle = !x && !z, wasIdle = !d.sentX && !d.sentZ
+    const turning = Math.abs(x - d.sentX) + Math.abs(z - d.sentZ) > 0.08 ||
+      ((!idle || d.keys.KeyW || d.keys.KeyA || d.keys.KeyS || d.keys.KeyD) &&
+        Math.abs(angleDelta(yaw, d.sentYaw)) > 0.025)
+    if (idle === wasIdle && now - d.lastSent < (turning ? 32 : d.pull ? 65 : 140)) return
+  }
   const mask = onlineInputs.reduce((m, c, i) => (d.keys[c] ? m | (1 << i) : m), 0)
   d.lastSent = now
-  matchMessage(d, { type: 'input', seq: ++d.seq, mask, x: axes[0], z: axes[1], yaw: g.viewYaw || 0 })
+  d.sentX = x
+  d.sentZ = z
+  d.sentYaw = yaw
+  const input = { type: 'input', seq: ++d.seq, mask, x, z, yaw }
+  const pull = d.pull
+  if (pull && !d.keys[pull.code]) {
+    if (!pull.up) {
+      pull.up = input.seq
+      pull.held = now - pull.start
+    }
+    input.press = pull.id
+    input.held = pull.held
+  }
+  matchMessage(d, input)
 }
 const poseFields =
   'idx x z vx vz ang step jump jt flightTime load land gather hit bend bank bump hips pick box stroke tempo lunge drive gaze turn defense energy cd move moveTime follow reach spin passing caught hand bounce block cpuRise swipeSide swipeX swipeZ pts ast reb stl blk fgm fga ftm fta threes foul to lineForm'.split(
@@ -19099,10 +19215,65 @@ function courtPacket(state) {
     ]),
   }
 }
+// Encode each pose independently at the existing millimetre precision. Each
+// printable character carries five bits, plus a continuation bit. A dropped
+// snapshot never leaves the next one dependent on missing data.
+function packPose269([row, feet, trick, pass, finish, cheer]) {
+  let wire = ''
+  const count = row.length + (feet ? 10 : 0)
+  for (let i = 0; i < count; i++) {
+    const j = i - row.length
+    const n = Math.round((j < 0 ? row[i] : feet[+(j >= 5)][j % 5]) * 1000)
+    let code = n < 0 ? -2 * n - 1 : n * 2
+    while (code >= 32) {
+      wire += String.fromCharCode(80 + (code & 31))
+      code >>>= 5
+    }
+    wire += String.fromCharCode(48 + code)
+  }
+  return [wire, trick, pass, finish, cheer]
+}
+function unpackPose269(entry) {
+  if (!Array.isArray(entry) || entry.length !== 5) return null
+  const [wire, trick, pass, finish, cheer] = entry
+  const size = poseFields.length
+  if (typeof wire !== 'string' || wire.length > (size + 10) * 6) return null
+  const values = []
+  let code = 0, shift = 0
+  for (let i = 0; i < wire.length; i++) {
+    const ch = wire.charCodeAt(i) - 48
+    if (ch < 0 || ch > 63 || shift > 25) return null
+    code |= (ch & 31) << shift
+    if (ch >= 32) shift += 5
+    else {
+      values.push(((code >>> 1) ^ -(code & 1)) / 1000)
+      code = shift = 0
+    }
+  }
+  if (shift || (values.length !== size && values.length !== size + 10)) return null
+  const feet = values.length === size ? null : [values.slice(size, size + 5), values.slice(size + 5)]
+  values.length = size
+  return [values, feet, trick, pass, finish, cheer]
+}
 function publishGame(d) {
-  if (performance.now() - (d.lastSend || -1e4) < 51) return
-  d.lastSend = performance.now()
-  matchMessage(d, courtPacket(g))
+  const now = performance.now()
+  if (!d.joined) return
+  // A new visitor command can bring the next snapshot forward. Bound
+  // the rate even if many buttons change during the same render frame.
+  const early = now + 0.6 < d.nextSend
+  if (early && (!d.quickUpdate || now - d.sentFrame < 29 || now - d.inputAt < 5)) return
+  // Maintain a 20 Hz cadence across refresh rates. Missed frames do not
+  // accumulate a backlog of old snapshots when a tab resumes.
+  const due = early ? now : (d.nextSend ?? now)
+  d.nextSend = (now - due > 35 ? now : due) + 50
+  d.sentFrame = now
+  const packet = courtPacket(g)
+  packet.ack = d.lastPacket
+  if (d.quickUpdate) packet.freshInput = true
+  d.quickUpdate = false
+  packet.ps = packet.ps.map(packPose269)
+  packet.packed = true
+  matchMessage(d, packet)
 }
 function receiveDuel(d, m) {
   if (d !== duel || !m || !g || d.done) return
@@ -19113,19 +19284,33 @@ function receiveDuel(d, m) {
   }
   if (!d.side && m.type === 'input' && g.started && !g.ended) {
     if (
-      !Number.isInteger(m.seq) ||
+      !Number.isSafeInteger(m.seq) ||
       m.seq <= d.lastPacket ||
-      ![m.x, m.z, m.yaw, m.mask].every(Number.isFinite)
+      !Number.isInteger(m.mask) || m.mask < 0 || m.mask >= 2 ** onlineInputs.length ||
+      ![m.x, m.z, m.yaw].every(Number.isFinite)
     )
       return
     d.lastPacket = m.seq
+    if (m.mask !== d.mask || Math.abs(m.x - (d.sticks?.[0] || 0)) +
+        Math.abs(m.z - (d.sticks?.[1] || 0)) > 0.38) {
+      d.mask = m.mask
+      d.quickUpdate = true
+      d.inputAt = d.stamp
+    }
     d.remoteYaw = m.yaw % TAU
     d.sticks = [clamp(m.x, -1, 1), clamp(m.z, -1, 1)]
     axes2 = d.sticks
     for (let i = 0; i < onlineInputs.length; i++) {
       let v = !!(m.mask & (1 << i)),
         code = onlineInputs[i]
-      if (v !== !!input2[code]) action(code, v, 1)
+      if (v === !!input2[code]) continue
+      const trigger = code === 'Space' || code === 'KeyF'
+      const hold = trigger && !v && g.trigger === code && d.pressId === m.press &&
+        Number.isSafeInteger(m.press) ? m.held : undefined
+      const charging = g.meter
+      action(code, v, 1, hold)
+      if (trigger && v && !charging && g.meter && g.owner?.s === 1) d.pressId = m.seq
+      if (!g.meter) d.pressId = null
     }
   } else if (d.side && m.type === 'tick' && d.ready && d.peerReady && !g.ended) {
     if (
@@ -19140,13 +19325,19 @@ function receiveDuel(d, m) {
         (v) => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite),
       ) ||
       ![m.control, m.control2].every((v) => Number.isInteger(v) && g.ps[v]) ||
-      (m.meter && (!g.ps[m.owner] || !m.zoneShot)) ||
+      (m.meter && (!g.ps[m.owner] || !m.zoneShot ||
+        ![m.zoneShot.aim, m.zoneShot.width, m.zoneShot.range, m.charge].every(Number.isFinite) ||
+        m.zoneShot.range <= 0)) ||
       (m.ft && !g.ps[m.ft[1]]) ||
       (m.inbound &&
         (!g.ps[m.owner] || !Number.isFinite(m.inbound[0]) || !inboundOptions(g.n)[m.inbound[2]])) ||
       (m.flight && m.flight[2] === 'shot' && !g.ps[m.flight[0]])
     )
       return
+    if (m.packed) {
+      m.ps = m.ps.map(unpackPose269)
+      if (m.ps.includes(null)) return
+    }
     if (!g.started) {
       d.live = true
       beginGame()
@@ -19225,9 +19416,16 @@ function applyCourtPacket(m, d) {
   const players = v.map(([row], i) => g.rosters[+(i >= g.n)].find((p) => p.idx === row[0]))
   if (players.some((p) => !p) || new Set(players).size !== players.length) return
   const delta = m.t - g.t
+  if (m.ack === d.seq && m.ack > (d.acked || 0) && d.lastSent != null) {
+    d.acked = m.ack
+    const delay = clamp(performance.now() - d.lastSent, 0, 350)
+    d.roundTrip = d.roundTrip == null ? delay : d.roundTrip + (delay - d.roundTrip) * 0.2
+  }
   const restart =
     !d.received || delta > 0.38 || (m.inbound && !g.inbound) || (m.check && !g.check) || (m.tip && !g.tip)
+  if (restart) d.lead = null
   d.blendLeft = restart ? 0 : clamp(delta, 0.032, 0.115)
+  if (m.freshInput && delta < 0.09) d.blendLeft = Math.min(0.032, d.blendLeft)
   for (let i = 0; i < v.length; i++) {
     const [fields, feet, trick, passKind, finishType, cheer] = v[i],
       p = players[i]
@@ -19305,6 +19503,13 @@ function applyCourtPacket(m, d) {
   }
   g.ft = m.ft && { left: m.ft[0], p: g.ps[m.ft[1]] }
   g.feedback = m.feedback && g.ps[m.feedback.p] ? { ...m.feedback, p: g.ps[m.feedback.p] } : null
+  // An old snapshot cannot reset the local meter or unfreeze a release.
+  // Only the host can confirm the shot, its window, coverage and result.
+  const pull = d.pull
+  if (pull && Number.isSafeInteger(m.ack) && m.ack >= pull.id) {
+    if (!g.meter || g.owner !== pull.p || (pull.up && m.ack >= pull.up)) d.pull = null
+    else pull.zone = g.zoneShot
+  }
   g.flight = m.flight && {
     p: g.ps[m.flight[0]],
     q: g.ps[m.flight[1]],
@@ -19321,6 +19526,79 @@ function applyCourtPacket(m, d) {
   remoteAudio(m, d)
   d.received = performance.now()
 }
+// Start the first weight shift locally while the away input travels. Keep
+// the lead under a shoe length and fade it out if the connection stalls.
+// Only the draw pass sees this offset. All decisions use the host poses.
+function awayFirstStep(d, dt) {
+  const p = mine(1)
+  if (!p || !d.received || g.dead > 0 || g.tip || g.check || g.inbound || g.ft || g.ended) {
+    d.lead = null
+    return null
+  }
+  if (d.lead?.p !== p) d.lead = { p, x: 0, z: 0 }
+  const lead = d.lead
+  const [x, z] = movementAxes(d.keys, axes, g.viewYaw || 0)
+  const free = p.jt <= 0 && !(p.follow > 0) && !(p === g.owner && (g.meter || d.pull))
+  const alive = performance.now() - d.received < 190 && d.joined
+  const span = free && alive ? clamp((d.roundTrip ?? 90) * 0.00145, 0.04, 0.18) : 0
+  const blend = 1 - Math.exp(-Math.min(dt, 0.05) * (x || z ? 14 : 19))
+  lead.x += (x * span - lead.x) * blend
+  lead.z += (z * span - lead.z) * blend
+  if (Math.abs(lead.x) + Math.abs(lead.z) < 0.001) return null
+  const home = g.halfcourt ? 0 : -g.half
+  const margin = Math.min(p.x - home, g.half - p.x, 7.62 - Math.abs(p.z))
+  let room = easeMotion((margin - 0.22) / 0.4)
+  for (const q of g.ps) {
+    if (q === p) continue
+    const dx = q.x - p.x, dz = q.z - p.z
+    if (dx * lead.x + dz * lead.z <= 0 || dx * dx + dz * dz >= 1.44) continue
+    room = Math.min(room, easeMotion((norm2(dx, dz) - p.radius - q.radius) / 0.46))
+  }
+  lead.x *= room
+  lead.z *= room
+  return lead
+}
+function renderVisitor269(d, dt) {
+  const lead = awayFirstStep(d, dt)
+  if (!lead) {
+    world.render(g, dt)
+    drawScore()
+    return
+  }
+  const {p, x, z} = lead
+  const px = p.x, pz = p.z, ball = g.ball, bx = ball.x, bz = ball.z
+  const feet = p.feet, f0 = feet?.[0], f1 = feet?.[1]
+  const a = f0?.x, b = f0?.z, c = f1?.x, e = f1?.z
+  // Keep planted shoes still as the torso starts to shift.
+  const stride = easeMotion(norm2(p.vx, p.vz) / 1.85)
+  try {
+    p.x += x
+    p.z += z
+    if (feet) {
+      f0.x += x * stride
+      f0.z += z * stride
+      f1.x += x * stride
+      f1.z += z * stride
+    }
+    if (g.owner === p) {
+      ball.x += x
+      ball.z += z
+    }
+    world.render(g, dt)
+    drawScore()
+  } finally {
+    p.x = px
+    p.z = pz
+    ball.x = bx
+    ball.z = bz
+    if (feet) {
+      f0.x = a
+      f0.z = b
+      f1.x = c
+      f1.z = e
+    }
+  }
+}
 function guestFrame(d, dt) {
   sendControls(d)
   const blend = d.blendLeft > 0 ? Math.min(1, dt / d.blendLeft) : 1
@@ -19333,10 +19611,10 @@ function guestFrame(d, dt) {
     g.ball.y += (d.targetBall.y - g.ball.y) * blend
     g.ball.z += (d.targetBall.z - g.ball.z) * blend
   }
+  if (d.pull && performance.now() - d.pull.start > 1500) d.pull = null
   if (g.meter) g.charge += Math.min(dt, 0.08)
   courtAudioTick()
-  world.render(g, dt)
-  drawScore()
+  renderVisitor269(d, dt)
 }
 function onlineFinal() {
   const d = duel
@@ -19494,7 +19772,7 @@ function drawMatchroom() {
   menu.innerHTML = `<div class="mStage">
  ${roomTop(category, label, duel ? 'Leave' : 'Back')}
  <main class="mInner"><div class="mCenter"><div class="mVenue">${venue}</div><h1>${g.bt ? 'Blacktop' : 'Matchup'}</h1>
- <div class="mVenue">${g.bt ? 'First to 21' : clock(g.periodLength || gamePeriodSeconds()) + (g.col ? ' halves' : ' quarters')}</div></div>
+ <div class="mVenue">${g.bt ? 'First to 21' : clock(g.periodLength || gamePeriodSeconds()) + (g.periods === 2 ? ' halves' : ' quarters')}</div></div>
  <div class="mTogether">
  <section id="slot0" class="mClub">${lineupBanner(0)}</section>
  <span class="mVs">VS</span>
@@ -19704,7 +19982,7 @@ document.addEventListener('visibilitychange', resumeBoard)
 addEventListener('online', resumeBoard)
 function sendReady(d) {
   if (!g || d !== duel || d.done) return
-  const msg = { type: 'hello', v: 268, ready: d.ready, accepted: !!d.peerReady }
+  const msg = { type: 'hello', v: 269, ready: d.ready, accepted: !!d.peerReady }
   if (!g.started || !d.peerAccepted) msg.order = orderFor(d.side)
   matchMessage(d, msg)
 }
@@ -19727,7 +20005,7 @@ function updateReady(d, msg) {
   )
 }
 function acceptReady(d, m) {
-  d.versionMismatch = m.v !== 268
+  d.versionMismatch = m.v !== 269
   if (d.versionMismatch) {
     updateReady(d)
     return
@@ -20482,7 +20760,7 @@ function scoreQuarter26(s) {
     ? s.n + 'V' + s.n
     : s.period > s.periods
       ? 'OT' + (s.period - s.periods > 1 ? s.period - s.periods : '')
-      : (s.col ? 'H' : 'Q') + s.period
+      : (s.periods === 2 ? 'H' : 'Q') + s.period
 }
 function scoreShot26(s) {
   return s.tip
@@ -20852,7 +21130,7 @@ const clock = (n) => {
     n = Math.max(Math.ceil(n), 0)
     return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0')
   },
-  period = () => (g.period > g.periods ? 'OT ' + (g.period - g.periods) : (g.col ? 'H' : 'Q') + g.period)
+  period = () => (g.period > g.periods ? 'OT ' + (g.period - g.periods) : (g.periods === 2 ? 'H' : 'Q') + g.period)
 function resize() {
   if (!world) return
   let d = Math.min(devicePixelRatio, 1.65)
@@ -21126,14 +21404,17 @@ function curveMeter267(c, z, ratio, clean) {
   c.shadowBlur = 0
   band(0.008, 0.992, 6.1, '#303134')
   band(0.008, edge, 6.1, '#ffffff')
-  band(lo, hi, 6.1, '#fff211')
+  // Keep the scoring window distinct from the white charge even when
+  // the release runs long. Borders sit outside the actual timing limits.
+  band(lo - 0.006, hi + 0.006, 6.55, '#121416')
+  band(lo, hi, 6.15, '#fff211')
   const halfTick = Math.min(0.0069, (hi - lo) * 0.134)
-  band(tick - halfTick, tick + halfTick, 6.35, '#222326')
+  band(tick - halfTick, tick + halfTick, 6.6, '#222326')
   // Once the white edge reaches the target it remains readable within
   // both yellow halves, without an arrow covering the timing cue.
   if (edge >= lo - 0.003) {
-    band(edge - 0.009, edge + 0.008, 6.7, '#121416')
-    band(edge - 0.0048, edge + 0.0047, 6.95, '#ffffff')
+    band(edge - 0.009, edge + 0.008, 5.85, '#121416')
+    band(edge - 0.0048, edge + 0.0047, 5.1, '#ffffff')
   }
 }
 
@@ -21187,13 +21468,19 @@ function shotGauge(c, style, z, ratio, clean, tint) {
 // Keep the 2.5 placement in open space. Reserve the complete track,
 // including the tip of the pointer, when positioning names and scorebugs.
 function shotGaugeBox(W, H, bug, dock, safeTop) {
-  const released = !g.meter
+  const pull = duel?.side && duel.pull
+  const released = !pull && !g.meter
   const feedback = g.feedback
   if (cfg.meter === 2 || (released && (!feedback || (!feedback.pending && g.t - feedback.time >= 0.49)))) return null
-  const p = released ? feedback.p : g.owner
-  const zone = released ? feedback.zone : g.zoneShot
+  const p = pull ? pull.p : released ? feedback.p : g.owner
+  const zone = pull ? pull.zone : released ? feedback.zone : g.zoneShot
   if (!p || !zone || !(zone.range > 0)) return null
-  const ratio = released ? feedback.ratio : g.charge / zone.range
+  // The local meter responds on the next frame on either seat, from the
+  // same clock used to measure the button hold. Never predict a green.
+  const charge = pull ? (pull.held ?? (performance.now() - pull.start)) * 0.001
+    : duel && !duel.side && !released && !p.s && Number.isFinite(g.startMeter)
+      ? (performance.now() - g.startMeter) * 0.001 : g.charge
+  const ratio = released ? feedback.ratio : charge / zone.range
   if (![zone.aim, zone.width, zone.range, ratio].every(Number.isFinite)) return null
   const shot = { zone, ratio, side: p.s, clean: released && feedback.clean && cfg.hot !== 0 }
   let scale = clamp(H / 760, 0.76, 1.18) * (cfg.meterSize || 1)
@@ -21441,7 +21728,14 @@ function frame(t) {
     lastTime = t
     return
   }
-  if (dt < 1 / cfg.fps - 0.0011) return
+  if (dt < 1 / cfg.fps - 0.0011) {
+    // A graphics cap should not force the controller to miss a quick tap.
+    if (duel) {
+      pollPad()
+      if (duel?.side && g?.started && !g.ended) sendControls(duel)
+    }
+    return
+  }
   lastTime = t
   fps = fps * 0.95 + 0.05 / Math.max(dt, 0.001)
   dt = Math.min(0.24, dt)
@@ -21587,7 +21881,11 @@ addEventListener('keyup', (e) => {
   else delete keys[e.code]
 })
 addEventListener('blur', () => {
+  if (duel && !duel.side && g?.started && !g.ended && g.meter && g.owner?.s === 0)
+    action(g.trigger, false)
+  const peerKeys = duel && !duel.side ? input2 : null
   clearKeys()
+  if (peerKeys) input2 = peerKeys
   if (g?.replay) {
     pauseReplay26(true)
     return

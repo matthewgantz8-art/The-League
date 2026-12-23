@@ -1,7 +1,8 @@
 {
   "name": "the-league-hardwood",
-  "version": "2.7.3",
+  "version": "2.7.4",
   "private": true,
+  "dependencies": {"ws":"8.23.4"},
   "engines": {"node": ">=20"},
   "scripts": {"start":"node server.cjs","test":"node tests/run.cjs"}
 }

@@ -6,7 +6,7 @@ const path = require('node:path')
 const zlib = require('node:zlib')
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8")
 const marker = "const courtHosted274 = false"
-if (!html.includes(marker)) throw Error("Install the matching 2.7.7 index.html")
+if (!html.includes(marker)) throw Error("Install the matching 2.7.9 index.html")
 const raw = Buffer.from(html.replace(marker, "const courtHosted274 = true"))
 const gz = zlib.gzipSync(raw, { level: 4 })
 const port = Number(process.env.PORT || 8080)
@@ -270,6 +270,15 @@ const read = (k, f) => {
     [1.65, 2, 2, 2, 1, 4],
   ],
   prefs = ['resolution', 'shadow', 'lights', 'texture', 'aa', 'fans']
+// Use the same three display sizes in the main menu, pause menu and HUD.
+const meterSizes278 = new Map([
+  [0.65, 'Compact · 65%'],
+  [0.8, 'Small · 80%'],
+  [1, 'Standard · 100%'],
+])
+function meterSize278(size) {
+  return meterSizes278.has(size) ? size : 1
+}
 // Preserve saved angles. Move installs using the old Broadcast default
 // to 2K Cam once. Subsequent choices, including Broadcast, persist.
 const defaultCamera = 3
@@ -283,7 +292,9 @@ function loadCamera(settings) {
     settings.cam = defaultCamera
   // Keep old visibility preferences, retire the selectable meter shapes.
   settings.meter = settings.meter===2 ? 2 : 0
+  settings.meterSize = meterSize278(settings.meterSize)
   delete settings.release
+  delete settings.window
   settings.cameraDefault264 = true
   return settings
 }
@@ -671,7 +682,7 @@ function gameHelp(back) {
           '</table></div>',
       )
       .join('')}</div>
-<p>Tap shoot as the jump ball peaks. On a throw-in, aim with movement and tap pass within five seconds. Hold Shoot. Release as the curved meter fills to the top. Cyan turns gold as you get close. A green flash confirms an excellent make. A coral tip means you held too long. An open, set jumper in range can earn a perfect make right at the peak. Contests, movement, range and fatigue still matter. Sprint into an open lane for a dunk or move away for a fadeaway.</p>
+<p>Tap shoot as the jump ball peaks. On a throw-in, aim with movement and tap pass within five seconds. Hold Shoot. The meter speeds up as it fills. Release at the top. Cyan turns gold as you get close. A green flash confirms an excellent make. Holding past the peak sends the fill back down. An open, set jumper in range can earn a perfect make right at the peak. Contests, movement, range and fatigue still matter. Sprint into an open lane for a dunk or move away for a fadeaway.</p>
 <p>Reach for the exposed hand or time the passing lane. Missed steals slow your recovery. Tap pass to call for the ball during your career. Pause for substitutions or Replay. Drag the timeline, use Space to play or pause, and scroll to zoom.</p>${btn('Done', 'backAction()', 'pri')}`,
     back,
   )
@@ -1150,7 +1161,7 @@ const preferenceGroups = [
     'ball',
     ['difficulty', 'pace', 'len', 'halfLen', 'fouls', 'fatigue', 'autoSub', 'assist', 'defense', 'helpBack'],
   ],
-  ['Shooting', 'practice', ['meter', 'meterSize', 'feedback', 'hot', 'window', 'shotStyle']],
+  ['Shooting', 'practice', ['meter', 'meterSize', 'feedback', 'hot', 'shotStyle']],
   ['Camera', 'view', ['cam', 'viewHeight', 'zoom', 'flip']],
   ['Graphics', 'display', ['resolution', 'aa', 'fps', 'show', 'shadow', 'lights', 'texture', 'fans']],
   ['Audio', 'sound', ['sound', 'volume', 'crowdMix', 'courtMix']],
@@ -1159,7 +1170,7 @@ const preferenceGroups = [
 // Short sections already fit together. Split longer pages into related controls.
 const preferenceHeadings = {
   Gameplay: { difficulty: 'Game flow', autoSub: 'Team control' },
-  Shooting: { meter: 'On-screen feedback', window: 'Timing & flight' },
+  Shooting: { meter: 'On-screen feedback', shotStyle: 'Ball flight' },
   Graphics: { resolution: 'Display', shadow: 'Arena detail' },
 }
 Object.assign(paths, {
@@ -1169,7 +1180,7 @@ Object.assign(paths, {
 })
 const settingNotes = {
   Gameplay: 'Quarter and college half lengths apply to your next offline game.',
-  Shooting: 'Release at the top. Gold means close, green means excellent. A coral tip means late.',
+  Shooting: 'Release at the peak. Gold means close. Green confirms an excellent make.',
   Camera: 'Press V during play to cycle through camera angles.',
   Graphics: 'Quality changes take effect at the next tip-off.',
   Audio: 'Adjust the crowd separately from the ball, shoes and whistle.',
@@ -1266,7 +1277,8 @@ function openBindings() {
   gameHelp(() => settings(back, section))
 }
 function updateCfg(p, v) {
-  if (p === 'release' || rankedSettingLocked(p) || (p === 'meter' && v!==0 && v!==2)) return
+  if (p === 'release' || p === 'window' || rankedSettingLocked(p)) return
+  if ((p === 'meter' && v!==0 && v!==2) || (p === 'meterSize' && !meterSizes278.has(v))) return
   cfg[p] = v
   if (prefs.includes(p)) {
     cfg.preset = -1
@@ -1532,10 +1544,11 @@ function buildRotation(i) {
   return [...a.slice(0, 5).sort((a, b) => role(a) - role(b) || b.pass - a.pass), ...a.slice(5)]
 }
 
-function palettePicker(p) {
-  const choices = [2, 1, 5, 3, 0, 4].map((i, k) => [i, 'Tone ' + (k + 1)])
-  if (p.skin == null) choices.unshift(['', 'Auto'])
-  return `<span class="toneChoice"><i aria-hidden="true" style="background:${athleteTones[p.skin] || 'transparent'}"></i><select id="e${p.idx}skin" aria-label="${esc(p.name)} appearance" onchange="this.previousElementSibling.style.background=this.value===''?'transparent':athleteTones[this.value]">${opt(choices, p.skin ?? '')}</select></span>`
+function palettePicker(p, team) {
+  const choices = toneOrder279.map((i, k) => [i, 'Tone ' + (k + 1)])
+  const fallback = defaultTone279(p.idx, team)
+  if (p.skin == null || (DB[team]?.players[p.idx]?.skin == null && +team !== 9)) choices.unshift(['', 'Auto'])
+  return `<span class="toneChoice"><i aria-hidden="true" style="background:${avatarTone(p, team)}"></i><select id="e${p.idx}skin" aria-label="${esc(p.name)} appearance" onchange="this.previousElementSibling.style.background=this.value===''?'${fallback}':athleteTones[this.value]">${opt(choices, p.skin ?? '')}</select></span>`
 }
 function editor(i) {
   let t = DB[i],
@@ -1560,7 +1573,7 @@ function editor(i) {
     `<div class="row">${logo(i)}${programChoice(teams(filterID).includes(i) ? filterID : groupFor(i), 'filterID=+this.value;editor(teams(filterID)[0])')}${field('Team', 'rosterteam', optTeams(teams(filterID).includes(i) ? filterID : groupFor(i)), i, 'editor(+this.value)')}<div class="fill"></div>${btn('Restore roster', 'restore(' + i + ')')}${btn('Save changes', 'saveEdits(' + i + ')', 'pri')}</div>
 <p>${esc(rosterNote(i))} · Set the starting five with Order. Player ratings are locked.</p>
 <div class="row">${links.map((x, k) => '<a target="_blank" rel="noopener noreferrer" href="' + esc(x) + '">' + (x === t.logo ? 'Logo source' : x === t.venueSource ? 'Venue source' : x === t.statsSource ? 'Statistics' : x === t.resultsModel?.source ? 'Team results' : x === t.resultsModel?.srsSource ? 'Schedule strength' : x === t.resultsModel?.apSource ? 'AP poll' : 'Record ' + (k + 1)) + '</a>').join('')}</div>
-<div class="table"><table><thead><tr>${['Order', '#', 'Name', 'Appearance', 'Pos', 'Grade', 'Inches', 'OVR', 'Shot', 'Finish', 'Defense', 'Speed', 'Pass', 'Block', 'Steal', 'Rebound', 'Handle', 'PPG', 'RPG', 'APG'].map((s) => '<th>' + s + '</th>').join('')}</tr></thead><tbody>${list.map((p, j) => '<tr title="' + (p.provisional ? 'Provisional listing' : p.placeholder ? 'Open roster spot' : '') + '" class="' + (j < 5 ? 'active' : '') + '">' + ['order', 'num', 'name', 'skin', 'pos', 'grade', 'inch', 'ovr', ...attrs, 'ppg', 'rpg', 'apg'].map((k) => '<td>' + (k === 'skin' ? palettePicker(p) : ['ovr', 'ppg', 'rpg', 'apg', ...attrs].includes(k) ? '<span class="fixedSkill26 ' + (k === 'ovr' ? 'overall26' : '') + '">' + esc(p[k] ?? '—') + '</span>' : '<input id="e' + p.idx + k + '" class="' + (k === 'name' ? 'nm' : k === 'grade' || k === 'pos' ? '' : 'num') + '" aria-label="' + esc(p.name) + ' ' + k + '" maxlength="' + (k === 'name' ? 36 : k === 'num' ? 2 : 12) + '" placeholder="' + (k === 'num' ? esc(displayNumber(p)) : '—') + '" value="' + esc(k === 'order' ? j + 1 : p[k]) + '">') + '</td>').join('') + '</tr>').join('')}</tbody></table></div><p class="notice">Missing numbers get temporary game jerseys, marked * in lineups. Blank heights use a position and league estimate on court. Appearance presets are editable approximations. High school records may be partial. Unverified slots are editable. Custom groups and simulation results are separate from official competition. Team marks belong to their respective owners.</p>${btn('Save changes', 'saveEdits(' + i + ')', 'pri')}`,
+<div class="table"><table><thead><tr>${['Order', '#', 'Name', 'Appearance', 'Pos', 'Grade', 'Inches', 'OVR', 'Shot', 'Finish', 'Defense', 'Speed', 'Pass', 'Block', 'Steal', 'Rebound', 'Handle', 'PPG', 'RPG', 'APG'].map((s) => '<th>' + s + '</th>').join('')}</tr></thead><tbody>${list.map((p, j) => '<tr title="' + (p.provisional ? 'Provisional listing' : p.placeholder ? 'Open roster spot' : '') + '" class="' + (j < 5 ? 'active' : '') + '">' + ['order', 'num', 'name', 'skin', 'pos', 'grade', 'inch', 'ovr', ...attrs, 'ppg', 'rpg', 'apg'].map((k) => '<td>' + (k === 'skin' ? palettePicker(p, i) : ['ovr', 'ppg', 'rpg', 'apg', ...attrs].includes(k) ? '<span class="fixedSkill26 ' + (k === 'ovr' ? 'overall26' : '') + '">' + esc(p[k] ?? '—') + '</span>' : '<input id="e' + p.idx + k + '" class="' + (k === 'name' ? 'nm' : k === 'grade' || k === 'pos' ? '' : 'num') + '" aria-label="' + esc(p.name) + ' ' + k + '" maxlength="' + (k === 'name' ? 36 : k === 'num' ? 2 : 12) + '" placeholder="' + (k === 'num' ? esc(displayNumber(p)) : '—') + '" value="' + esc(k === 'order' ? j + 1 : p[k]) + '">') + '</td>').join('') + '</tr>').join('')}</tbody></table></div><p class="notice">Missing numbers get temporary game jerseys, marked * in lineups. Blank heights use a position and league estimate on court. Appearance presets are editable approximations. High school records may be partial. Unverified slots are editable. Custom groups and simulation results are separate from official competition. Team marks belong to their respective owners.</p>${btn('Save changes', 'saveEdits(' + i + ')', 'pri')}`,
   )
 }
 function restore(i) {
@@ -1629,18 +1642,7 @@ const gameOptions = [
   ],
   ['flip', 'Change of possession', tonames(['Fixed end', 'Smooth flip', 'Instant flip']), 1],
   ['feedback', 'Shot feedback', tonames(['Off', 'Timing & coverage']), 1],
-  [
-    'meterSize',
-    'Shot meter size',
-    [
-      [0.65, 'Compact · 65%'],
-      [0.8, 'Small · 80%'],
-      [1, 'Standard · 100%'],
-      [1.22, 'Large · 122%'],
-      [1.4, 'Extra large · 140%'],
-    ],
-    1,
-  ],
+  ['meterSize', 'Shot meter size', [...meterSizes278], 1],
   [
     'crowdMix',
     'Crowd volume',
@@ -1674,7 +1676,6 @@ const gameOptions = [
     1,
   ],
   ['meter', 'Shot meter', [[0, 'On'], [2, 'Off']], 0],
-  ['window', 'Timing window', tonames(['Forgiving', 'Standard', 'Precision']), 1],
   [
     'fouls',
     'Foul frequency',
@@ -2320,6 +2321,7 @@ const arenaAudio = (() => {
     click: [0.066, 0.117, 0.044, 2, 0.028],
     skid: [0.286, 0.234, 0.152, 5, 0.064],
     grit: [0.199, 0.167, 0.121, 4, 0.084],
+    net: [0.32, 0.29, 0.12, 3, 0.054],
   }
   const replicable = new Set([
     'tip',
@@ -2331,6 +2333,7 @@ const arenaAudio = (() => {
     'rim',
     'dunk',
     'swish',
+    'net',
     'whistle',
     'crowd',
     'buzz',
@@ -2477,6 +2480,16 @@ const arenaAudio = (() => {
       grain(0, 0.087, 1190, 1100, 0.135)
       grain(0.016, 0.108, 3650, 3430, strong ? 0.12 : 0.082, 0.013)
       floor((strong ? 0.032 : 0.015) + r() * 0.018, strong ? 0.59 : 0.31)
+    } else if (kind === 'net') {
+      // Quieter rope friction underneath the preceding backboard or rim hit.
+      const at = .069 + r()*.041
+      grain(.005,.185,3110,2970,.13,.039,.12)
+      grain(.028,.215,1520,1400,.235,at-.017,.16)
+      grain(at,.15,924,850,.23,.018,.096)
+      for(let j=0;j<14;j++) {
+        const u = r()
+        grain(.033+.157*u,.029+r()*.036,5290-2700*u,2220,.091*sin(u*PI))
+      }
     } else if (kind === 'swish') {
       // Cloth brushing along the flank of the ball followed by individual
       // knots snapping taut and the open end collapsing.
@@ -2489,7 +2502,8 @@ const arenaAudio = (() => {
           at = 0.002 + u * 0.249
         grain(at, 0.037 + r() * 0.024, 6840 - 3630 * u + r() * 1470, 3460, 0.14 * sin(u * PI))
       }
-      palm(pull + 0.017, 0.176)
+      grain(pull + .003, .072, 4270, 4170, .225, .004, .031)
+      grain(pull + .024, .096, 1650, 1820, .29, .007, .042)
     } else if (kind === 'catch' || kind === 'strip' || kind === 'block' || kind === 'tip') {
       palm(0, kind === 'tip' ? 0.75 : 1)
       if (kind === 'catch') palm(0.011 + r() * 0.02, 0.496)
@@ -2743,6 +2757,7 @@ const arenaAudio = (() => {
       'buzz',
       'whistle',
       'swish',
+      'net',
       'crowd',
       'glass',
       'dunk',
@@ -3049,6 +3064,8 @@ const arenaAudio = (() => {
             pitch = bounded(1.018 + (1.92 - height) * 0.2 - 0.042 * volume, 0.93, 1.06)
           }
         }
+        if (kind === 'swish' || kind === 'net')
+          pitch = bounded(.855 + .16*volume, .93, 1.06)
         if (kind === 'bounce') {
           const p = g.owner
           const speed = p ? Math.hypot(p.vx, p.vz) : 2.8
@@ -3298,7 +3315,7 @@ ${
           [1.1, 'Strong'],
         ],
         1,
-      )}${field('Playstyle', 'style', tonames(styles), 0)}${field('Skin tone', 'skin', tonames(['Deep brown', 'Tan', 'Light', 'Brown', 'Dark brown', 'Medium']), 3)}${field('Hair', 'hair', tonames(haircuts), 0)}${field('Shoes', 'shoe', tonames(['White', 'Black', 'Crimson', 'Royal', 'Gold', 'Mint']), 0)}${field('Arm sleeve', 'sleeve', tonames(['None', 'Black']), 0)}</div>`
+      )}${field('Playstyle', 'style', tonames(styles), 0)}${field('Skin tone', 'skin', tonames(athleteToneNames), 3)}${field('Hair', 'hair', tonames(haircuts), 0)}${field('Shoes', 'shoe', tonames(['White', 'Black', 'Crimson', 'Royal', 'Gold', 'Mint']), 0)}${field('Arm sleeve', 'sleeve', tonames(['None', 'Black']), 0)}</div>`
     : ''
 }
 <div class="actions">${btn(C ? 'Start freshman year' : 'Begin season', 'createRun()', 'pri')}${userSaves[mode] ? '<span class="muted">Starting replaces this mode’s local save.</span>' : ''}</div></div>`,
@@ -4687,7 +4704,7 @@ ${item('num', 'Number', freeNos(i))}${item('build', 'Build', [
       [1, 'Balanced'],
       [1.095, 'Strong'],
     ])}${list('face', 'Face shape', ['Oval', 'Narrow', 'Square', 'Broad'])}
-${list('skin', 'Skin tone', ['Deep brown', 'Tan', 'Light', 'Brown', 'Dark brown', 'Medium'])}${list('hair', 'Hair', haircuts)}${list('hairColor', 'Hair color', ['Black', 'Brunette', 'Chestnut', 'Blond', 'Auburn'])}
+${list('skin', 'Skin tone', athleteToneNames)}${list('hair', 'Hair', haircuts)}${list('hairColor', 'Hair color', ['Black', 'Brunette', 'Chestnut', 'Blond', 'Auburn'])}
 ${list('facial', 'Facial hair', ['Clean shave', 'Stubble', 'Short beard'])}${list('band', 'Headband', ['None', 'Team', 'Black', 'White'])}
 </div><div class="cap">Game gear</div><div class="grid trio">
 ${list('sleeve', 'Arm sleeve', ['None', 'Left', 'Right', 'Both'])}${list('sleeveColor', 'Sleeve color', ['Black', 'White', 'Team'])}${list('knee', 'Knee sleeve', ['None', 'Right', 'Left', 'Both'])}
@@ -5451,6 +5468,34 @@ function scoopPoint270(p) {
   }
   return { x, z, y: p.jump + H * (2.015 - 0.052 * tight + 0.019 * bank) }
 }
+// The last point in the lift is also the origin of the ball in flight.
+function jumperPoint278(p) {
+  const sn=motionMath.sin(p.ang), cs=motionMath.cos(p.ang), side=.085*p.form.hand
+  return { x:p.x+sn*.32+cs*side, y:p.h*1.091+p.jump, z:p.z+cs*.32-sn*side }
+}
+// Pick up on the shooting side, load at the waist, then lift the ball
+// past the face. The set point flows directly into elbow extension.
+function jumperLift278(p, u, grip) {
+  if (u>=1) return jumperPoint278(p)
+  const sn=motionMath.sin(p.ang), cs=motionMath.cos(p.ang), h=p.h/1.87
+  const pocket=easeMotion(u/.32)
+  const raise=easeMotion((u-.23)/.6)
+  const drive=clamp((u-.76)/.24,0,1)
+  const push=drive*drive
+  const reach=(.374+.054*motionMath.sin(pi*raise)-.067*raise)*h + (.32-.307*h)*push
+  const side=p.form.hand*(.056+.044*raise-.015*push)
+  const y=p.h*(.606+.381*raise+.104*push)
+  // Stay over the last bounce as the shooter plants. A ball coming off
+  // the floor already has upward velocity, unlike a chest-high catch.
+  const rebound=easeMotion((.95*h-grip.y)/(.8*h))
+  const pickupTime=motionMath.min(1,u/.32)
+  const pickup=pocket+rebound*1.38*pickupTime*(1-pickupTime)**2
+  return {
+    x:p.x+(grip.x-(grip.ox??p.x))*(1-pocket)+(sn*reach+cs*side)*pocket,
+    z:p.z+(grip.z-(grip.oz??p.z))*(1-pocket)+(cs*reach-sn*side)*pocket,
+    y:grip.y+(p.jump+y-grip.y)*pickup,
+  }
+}
 function handPos(p) {
   if (p.lineForm && p === g.owner) return lineGrip(p, p.lineForm - 1)
   let a = p.ang,
@@ -5489,6 +5534,7 @@ function handPos(p) {
     let rise = H * (0.66 + 0.428 * r - 0.05 * motionMath.sin(pi * u)) + p.jump,
       reach = 0.32 + 0.106 * motionMath.sin(u * pi) - r * 0.052,
       across = p.form.hand * 0.087
+    if (!g.floater && gap>=2.55) return jumperLift278(p,p.cpuRise>0?clamp(1-p.cpuRise/.31,0,1):u,p.lastGrip||g.ball)
     if (scoop) {
       // Two hands to the ribcage, then bring the ball up on the scoring side.
       const h = H / 1.87
@@ -5547,13 +5593,17 @@ function movementAxes(k, ax, a) {
 const difficulty = () => [-0.95, 0, 0.85, 1.37, 1.88, 2.34, 2.8][cfg.difficulty] ?? 0
 // Only change the half-width used to grade excellent releases.
 // The make curve still uses the original timing width.
-const rankedTarget272 = 0.93
+const standardTarget278 = 0.93
 // Share the new cue and grading window across client and server.
 // Human jumpers peak about one 60 Hz frame sooner. A marginal late
 // or early release can still fall at the same odds as before.
 const peakTimeScale277 = 0.97
 const greenWidthScale277 = 0.97
-const excellentScale273 = 0.98 * greenWidthScale277
+// Reduce the tolerance for an excellent grade by about 4 ms per side
+// on a typical open three. Reconstruct the original probability curve
+// below so a near miss can still be a made basket.
+const peakTolerance278 = 0.88
+const excellentScale273 = 0.98 * greenWidthScale277 * peakTolerance278
 // Keys may reach the game after a busy frame. Use the actual edge time
 // when it shares the same clock as performance.now(). Do not send absolute
 // device times across the network.
@@ -5563,7 +5613,7 @@ function shotClock273(stamp, now = performance.now()) {
 // Reject a green after a visible stall. A normal 30 Hz frame can be
 // one interval before the actual edge, plus a little scheduling jitter.
 function staleMarker273(delta, zone) {
-  return Number.isFinite(delta) && motionMath.abs(delta) > zone.width + 0.041 * (cfg.pace || 1)
+  return Number.isFinite(delta) && motionMath.abs(delta) > zone.width + 0.041
 }
 // Keep the shooter's gather, release time and usual coverage penalty.
 // Only the extra squeeze follows the closeout. Take the strongest
@@ -5583,6 +5633,9 @@ function updateArcWindow(p, zone) {
   }
   zone.width = zone.arcWidth * (1 - 0.08 * coverage)
 }
+function foulShotSkill278(p) {
+  return p.ftpct>0 ? clamp(76+(p.ftpct-.756)*96,38,99) : p.shoot
+}
 function timingZone(p, floater = g.floater) {
   let d = dist(p, target(p.s)),
     ft = !!g.ft || (g.pr && drill === 1),
@@ -5591,7 +5644,11 @@ function timingZone(p, floater = g.floater) {
     lay = d < 2.55 && !ft
   let moving = ft ? 0 : clamp(motionMath.hypot(p.vx, p.vz) / 5, 0, 1),
     corner = three && motionMath.abs(p.z) > col3() * 0.89
-  let skill = lay ? p.finish : p.shoot,
+  // Reward the ability used on this attempt. A stretch center and a
+  // guard with equal shooting get the same base target. Diminishing
+  // returns at the high end keep the very best releases skill-based.
+  let skill = ft ? foulShotSkill278(p) : lay ? p.finish : p.shoot,
+    touch = skill - .4*motionMath.max(0,skill-88),
     fatigue = (100 - p.energy) * 0.01
   let aim = ft
     ? 0.66
@@ -5601,12 +5658,12 @@ function timingZone(p, floater = g.floater) {
         ? 0.56
         : 0.621 + 0.0014 * (79 - skill) + 0.055 * moving + 0.04 * fatigue + (p.move > 0 ? 0.045 : 0)
   let width =
-    [0.089, 0.058, 0.036][cfg.window ?? 1] *
+    0.058 *
     (ft
-      ? 1.09
+      ? 1.09 * clamp(1 + (touch - 76) * .004, .91, 1.055)
       : clamp(
           0.96 +
-            (skill - 76) * 0.011 -
+            (touch - 76) * 0.011 -
             fatigue * 0.31 -
             motionMath.max(0, 1.97 - gap) * 0.28 -
             motionMath.max(0, d - col3()) * 0.132 -
@@ -5614,7 +5671,7 @@ function timingZone(p, floater = g.floater) {
           0.265,
           1.2,
         )) *
-    (g.local ? 1 : clamp(1 - difficulty() * 0.088, 0.72, 1.09))
+    (manual(p) || g.local ? 1 : clamp(1 - difficulty() * 0.088, 0.72, 1.09))
   // Advance the cue on jumpers without shrinking the real-time release
   // window. Both the local gauge and the match simulation use this clock.
   if (manual(p) && !ft && !lay && !floater) aim *= 0.86
@@ -5629,14 +5686,12 @@ function timingZone(p, floater = g.floater) {
     const rangeHelp = 1 - easeMotion((d - col3() - 0.8) / 1.4)
     const space = clamp((gap - 0.75) / 1.3, 0, 1)
     width *= 1 + (three ? 0.067 + 0.02 * space : 0.048) * rangeHelp
-    if (duel?.ranked) {
-      width *= 1 + (three ? 0.03 + 0.07 * space : 0.04 * space)
-    }
+    // One release model for every human-controlled seat and mode.
+    width *= 1 + (three ? 0.10 * easeMotion((gap - 1.22) / .83) : .04 * space)
   }
   if (manual(p)) {
     aim *= peakTimeScale277
-    width *= excellentScale273
-    if (duel?.ranked) width *= rankedTarget272
+    width *= excellentScale273 * standardTarget278
   }
   const zone = { aim, width, range: aim * 1.31, moving, corner }
   if (three) {
@@ -5715,7 +5770,7 @@ function action(code, down, s = 0, remoteHold, edgeTime) {
       const elapsed = shotClock273(edgeTime) - g.startMeter
       const hold = duel && (s || duel.server274) && Number.isFinite(remoteHold) && remoteHold >= 0 &&
         remoteHold <= 1160 && motionMath.abs(remoteHold - elapsed) <= 55 ? remoteHold : elapsed
-      const time = clamp(hold * 0.001 * (cfg.pace || 1), 0, 1.16)
+      const time = clamp(hold * 0.001, 0, 1.16)
       shoot(p, duel || g.clockMeter273 ? time : motionMath.max(g.charge, time), true)
     } else if (o !== p && down && !g.ft && !g.pr && p.jt <= 0) {
       jump(p, 0.66)
@@ -5945,6 +6000,9 @@ function passDuration270(p, kind, distance) {
 // defensive traffic at the lead point where this type of pass will arrive.
 function passReceiver275(p, kind) {
   const [x,z] = moveInput(p.s), aim = norm2(x,z) > 0.16
+  // Movement is an explicit request. On a tap use the same facing as
+  // the avatar, even when the camera is turning or the dribble has stopped.
+  const fx = aim ? x : motionMath.sin(p.ang), fz = aim ? z : motionMath.cos(p.ang)
   const assist = cfg.assist ?? 1, hoop = target(p.s), defense = on(1-p.s)
   let pick = null, best = -Infinity
   for (const q of on(p.s)) {
@@ -5978,10 +6036,23 @@ function passReceiver275(p, kind) {
     const backcourt = g.crossed && catchAt.x*dir(p.s)<-0.38
     const paint=paintRead276(q,catchAt,range,gap,risk,d)
     const read = open*(3+chance) + paint*2.16 - 2.5*risk - d*0.12 - motionMath.max(0,d-12)*0.45 - (backcourt ? 7 : 0)
-    // Angular error stays sensitive between nearly parallel targets. Even a
-    // light stick tilt is a direction. With no tilt favor clear outlets.
-    const angle = aim ? motionMath.atan2(motionMath.abs(sz*x-sx*z),sx*x+sz*z) : 0
-    const grade = aim ? -angle*16 + clamp(read,-4,4)*(0.16+assist*0.34) + paint*.56 : read
+    const angle = motionMath.atan2(motionMath.abs(sz*fx-sx*fz),sx*fx+sz*fz)
+    const close = clamp((9.5-d)/6.5,0,1)
+    let grade
+    if (aim) {
+      // Distinguish two teammates on the same passing line. A small
+      // change of bearing can still select the farther cut or skip pass.
+      const aligned = easeMotion((.33-angle)/.22)
+      grade = -angle*16 + clamp(read,-4,4)*(.16+assist*.34) + paint*.38 +
+        aligned*close*3.35*(1-.76*risk)
+    } else {
+      // A receiver often faces the incoming ball for a few frames. Don't
+      // mistake that animation for an instruction to throw it straight back.
+      const recent = q === g.passFrom ? 1-easeMotion((g.handlerTime-.25)/1.55) : 0
+      const clear = easeMotion((gap-.45)/1.05)*(1-risk)
+      const ahead = easeMotion((.83-angle)/.56)*clear*(1-recent)
+      grade = read + close*.55 + ahead*(.7+6.3*close) - 3.6*recent
+    }
     if (grade > best) { pick = q; best = grade }
   }
   return pick
@@ -6257,7 +6328,10 @@ function aimShot(f, delta, clean, seed) {
   const bankChance =
     face < 0.24 || f.ft ? 0 : lay ? 0.77 : close && face < 0.95 ? 0.26 : range < 6 ? 0.068 : 0.024
   const useGlass = rand() < bankChance
-  const wantIron = f.made && rand() < (clean ? 0.28 : 0.61)
+  // The release is already graded. Vary the path of a made shot without
+  // rerolling the outcome. Prefer an untouched net on excellent jumpers.
+  const wantIron = f.made && rand() < (lay ? .61 : clean ? .17 : .51)
+  const cleanArc = motionMath.sqrt(motionMath.max(0,(.94 * range + 3.05 - a.y) / 4.905))
   const delay = motionMath.max(f.dur, motionMath.sqrt((0.79 * range + 3.05 - a.y) / 4.905))
   let backup = null,
     blockedByGlass = null
@@ -6270,21 +6344,22 @@ function aimShot(f, delta, clean, seed) {
       longitudinal = (rand() - 0.5) * (f.made ? 0.206 : 0.64)
       lateral = (rand() - 0.5) * (f.made ? 0.178 : 0.48)
     } else if (f.made) {
-      // Aim just beyond centre for a clear entry. A soft long or short
-      // miss on the approach gives the ball a chance to rattle home.
+      // For net-only entries leave clearance for the trailing half of the
+      // ball as well as the leading edge. Keep long and short rattles.
       if (rimTry) {
         longitudinal = rand() < 0.34 ? -0.032 - rand() * 0.127 : 0.103 + rand() * 0.165
         lateral = (rand() - 0.5) * 0.167
       } else {
-        longitudinal = n >= 12 ? 0.008 : 0.004 + (rand() - 0.5) * 0.045
-        lateral = n >= 12 ? 0 : (rand() - 0.5) * 0.078
+        longitudinal = n >= 12 ? 0 : (rand() - 0.5) * 0.02
+        lateral = n >= 12 ? 0 : (rand() - 0.5) * 0.048
       }
     } else {
       longitudinal =
         (n < 4 && delta !== 0 ? motionMath.sign(delta) : rand() < 0.5 ? -1 : 1) * (0.113 + rand() * 0.214)
       lateral = (rand() - 0.5) * 0.365
     }
-    const duration = delay * (n >= 12 ? 1.1 : 1 + (rand() - 0.5) * 0.047) + (bank ? 0.049 : 0)
+    let duration = delay * (n >= 12 ? 1.1 : 1 + (rand() - 0.5) * 0.047) + (bank ? 0.049 : 0)
+    if (f.made && !bank && !rimTry && !lay) duration = motionMath.max(duration,cleanArc)
     const aimX = rimX + ux * longitudinal - uz * lateral + (bank ? side * (0.668 + rand() * 0.071) : 0)
     const aimZ = uz * longitudinal + ux * lateral + (bank ? uz * (0.086 + rand() * 0.118) : 0)
     const track = traceHoop(a, side, aimX, aimZ, duration, 1.19 + rand() * 1.05)
@@ -6449,6 +6524,26 @@ function carryDunk270(f, ball, t) {
   }
   return false
 }
+// Evaluate the shooting lane at release. A trailing defender must not
+// hide a better closeout in front. Only the strongest challenge counts.
+function jumperPressure278(p, hoop, distance) {
+  const towardX=(hoop.x-p.x)/distance, towardZ=-p.z/distance
+  let strongest=0
+  for(let i=(1-p.s)*g.n, end=i+g.n; i<end && i<g.ps.length; i++){
+    const q=g.ps[i], x=q.x-p.x, z=q.z-p.z
+    const sq=x*x+z*z
+    if(sq>=1.55*1.55) continue
+    const gap=motionMath.sqrt(sq)
+    const facing=(x*towardX+z*towardZ)/motionMath.max(gap,.01)
+    const lane=easeMotion((facing+.56)/1.22)
+    if(!lane) continue
+    const hands=q.jump>.125 && q.block>0 ? 1.22 : manual(q) && pressed(q.s).KeyQ ? 1.10 : 1
+    const technique=clamp(1+((q.def??76)-76)*.005,.89,1.1)
+    const strength=easeMotion((1.55-gap)/.68)*lane*hands*technique
+    strongest=motionMath.max(strongest,strength)
+  }
+  return motionMath.min(1.22,strongest)
+}
 function shoot(p, timing, released = false) {
   if (g.clear || g.check || p !== g.owner) return
   if (g.meter) updateArcWindow(p, g.zoneShot)
@@ -6476,7 +6571,7 @@ function shoot(p, timing, released = false) {
     fl = human && g.floater && d < 5 && !ft,
     zone = g.meter ? g.zoneShot : ft && g.feedback?.pending && g.feedback.p === p ? g.feedback.zone : timingZone(p),
     delta = timing - zone.aim,
-    quality = clamp(1 - motionMath.abs(delta) * [1.32, 2.27, 3.6][cfg.window ?? 1], 0, 1),
+    quality = clamp(1 - motionMath.abs(delta) * 2.27, 0, 1),
     close = gap < 1.45 && !ft
   let type = ft
     ? 'Free throw'
@@ -6511,14 +6606,14 @@ function shoot(p, timing, released = false) {
       (def?.jump > 0.125 ? 1.45 : def && manual(def) && pressed(def.s).KeyQ ? 1.16 : 1)
   let skill = lay
       ? p.finish
-      : ft && p.ftpct != null && p.ftpct > 0
-        ? clamp(76 + (p.ftpct - 0.756) * 96, 38, 99)
+      : ft
+        ? foulShotSkill278(p)
         : d < 4.4
           ? 0.68 * p.shoot + 0.32 * p.finish
           : p.shoot,
     depth = motionMath.max(0, d - col3()),
     corner = three && motionMath.abs(p.z) > col3() * 0.89
-  const timingWidth = human ? zone.width / (duel?.ranked ? rankedTarget272 : 1) / excellentScale273 : zone.width
+  const timingWidth = human ? zone.width / standardTarget278 / excellentScale273 : zone.width
   let margin = motionMath.abs(delta) / motionMath.max(0.006, timingWidth),
     base = ft ? 0.756 : dunk ? 0.925 : lay ? 0.755 : three ? 0.351 : 0.483
   if (!ft) {
@@ -6541,14 +6636,14 @@ function shoot(p, timing, released = false) {
     timingBonus += (three ? 0.021 : 0.012) * edge * (1 - easeMotion((depth - 0.8) / 1.4))
   }
   // A small reward near the center of a clean three, under the usual cap.
-  if (duel?.ranked && human && three && !ft) {
+  if (human && three && !ft) {
     const look = clamp((gap - 1) / 1.05, 0, 1) * clamp(1 - depth / 2, 0, 1)
     timingBonus += 0.02 * look * motionMath.exp(-0.88 * margin ** 2)
-    // Soften a fraction of real closeout pressure for a well-timed release.
-    // Leave the meter, green threshold, blocks and open-shot ceiling alone.
-    if (contest > 0 && gap < 1.85 && depth < 2 && margin < 4) {
-      const closeout = clamp((1.85 - gap) / 0.95, 0, 1) * clamp((2 - depth) / 1.25, 0, 1)
-      timingBonus += 0.18 * motionMath.min(contest, 0.26) * closeout * motionMath.exp(-0.16 * margin ** 2)
+    // Ease only the fringe of an open look. A defender who arrives
+    // before the ball goes up should never give the shooter a bonus.
+    if (gap>1.55 && contest>0 && gap<1.85 && depth<2 && margin<4) {
+      const closeout=clamp((1.85-gap)/.95,0,1)*clamp((2-depth)/1.25,0,1)
+      timingBonus += .18*motionMath.min(contest,.26)*closeout*motionMath.exp(-.16*margin**2)*easeMotion((gap-1.55)/.12)
     }
   }
   let chance =
@@ -6579,16 +6674,23 @@ function shoot(p, timing, released = false) {
   if (human && three && !ft && timed && synced && zone.arcWidth) {
     // Keep the open-three bonus on the pre-tuning width. Only the
     // excellent grade uses the slightly smaller timing window.
-    const error = motionMath.abs(delta) / (zone.width / greenWidthScale277)
+    const error = motionMath.abs(delta) / (zone.width / (greenWidthScale277 * peakTolerance278))
     const touch = 1 - easeMotion((error - 0.72) / 0.68)
     const space = easeMotion((gap - 0.86) / 1.19)
     const range = 1 - easeMotion((depth - 0.8) / 1.35)
     const legs = clamp(1 - 0.7 * zone.moving - 0.004 * (100 - p.energy), 0, 1)
     const bonus = 0.058 * touch * space * range * legs * (corner ? 0.76 : 1)
     chance += bonus
-    cap = motionMath.min(0.932, cap + bonus)
+    cap += bonus
+    // An elite shooter can still miss a perfect open look. Taper the
+    // added advantage without flattening different ratings into one.
+    if (cap>.875) cap=.875+(cap-.875)*.36
   }
-  const probability = clamp(chance, depth > 3 ? 0.00032 : 0.011, cap) * deepPenalty
+  // Preserve the open make curve and release clock. Settle the challenge
+  // after the cap so a strong shooter still feels a hand at the release.
+  const pressureAtRelease = ft || lay || dunk ? 0 : jumperPressure278(p,T,d)
+  const contestFactor = 1 - pressureAtRelease * ((three ? .205 : .27) + (duel?.ranked ? .04 : 0))
+  const probability = clamp(chance, depth > 3 ? 0.00032 : 0.011, cap) * deepPenalty * contestFactor
   let blocked =
       close &&
       front > -0.12 &&
@@ -6600,9 +6702,14 @@ function shoot(p, timing, released = false) {
     made = !blocked && motionMath.random() < probability
   // A timing fallback on a stalled connection can still grade the shot,
   // but it cannot award a green for an unverified guest release.
-  const clean = !!timed && synced && exact && made && gap > 1.09 && d < col3() + clamp(1.12 + 0.021 * (p.shoot - 76), 0.55, 1.55)
+  const clean = !!timed && synced && exact && made && gap > 1.09 && pressureAtRelease < .53 && d < col3() + clamp(1.12 + 0.021 * (p.shoot - 76), 0.55, 1.55)
 
   let value = ft ? 1 : three ? 3 : 2
+  // Grade at the input edge. When a button is tapped early the athlete
+  // must still bring the live ball from the dribble to the release point.
+  const jumper = type==='Jumper'||type==='Fadeaway'||type==='Three-pointer'
+  const lift = jumper && g.meter && p.lastGrip && !blocked && delta<-.024
+    ? clamp(g.charge/zone.aim,0,1) : 1
   if (human) {
     g.green = clean && cfg.hot !== 0 ? 0.8 : 0
     g.feedback = {
@@ -6684,7 +6791,7 @@ function shoot(p, timing, released = false) {
       p.hand = dir(p.s) * motionMath.sign(p.z)
     else if (d < 1.13 && motionMath.abs(lateral) > 0.082) p.hand = motionMath.sign(lateral)
   }
-  let a = ft ? lineGrip(p, 1) : scoop ? scoopPoint270(p) : {
+  let a = ft ? lineGrip(p, 1) : scoop ? scoopPoint270(p) : jumper ? jumperPoint278(p) : {
     x: p.x + motionMath.sin(p.ang) * 0.32,
     z: p.z + motionMath.cos(p.ang) * 0.32,
     y: dunk ? p.h * 1.077 + p.jump : p.h * 1.091 + p.jump,
@@ -6755,6 +6862,15 @@ function shoot(p, timing, released = false) {
     dunk.seed = seed
     p.jam = dunkMove271(dunk, motionMath.random())
     g.flight.carry = dunk
+  }
+  if (lift<.975) {
+    // Complete the remaining portion of the lift. Negative flight time
+    // keeps replays and both network seats on the same hand pose.
+    const length=clamp((1-lift)*zone.aim*.86,.024,.366)
+    g.flight.time=-length
+    g.flight.rise278={length,lift,delta,clean,seed}
+    p.follow+=length
+    return
   }
   if (scoop && dist(p, g.ball) < 1.49) {
     // Grade at button release, but the live ball stays in the shooting hand
@@ -6846,13 +6962,28 @@ function resolve(f) {
       if (g.passFrom && g.passFrom !== p && g.passFrom.s === p.s && g.t - g.passTime < 4.1) g.passFrom.ast++
     }
     if (f.type === 'Dunk') sound('dunk', 1, p)
-    sound('swish')
+    // Only an uninterrupted arc earns the sharp swish. Rattles and
+    // dunks have their own impacts plus a softer brush of the cords.
+    const swish = f.track?.length === 1 && !f.glass && !f.iron && f.type !== 'Dunk'
+    sound(swish ? 'swish' : 'net', clamp(.74 + .086*g.weave[6],.81,1.2))
     if (!g.pr) sound('crowd')
     flash(p.name + '  +' + value, 1.7)
     g.run = p.s === 0 ? 1 : -1
   } else {
     p.confidence = motionMath.max(-5, p.confidence - 1)
     if (!f.track && !f.blocked && !f.airball) sound('rim')
+  }
+  if (g.arc276 || g.pr || made) {
+    const out = f.out
+    // A net takes side speed off a scored ball. Once it drops below
+    // the cords the ball continues into a floor bounce.
+    g.drop = {
+      x: target(p.s).x,
+      net: made,
+      vx: made ? clamp((out?.vx || 0) * .085, -.7, .7) : out?.vx || 0,
+      vy: made ? -g.weave[6] : (out?.vy ?? -3.4),
+      vz: made ? clamp((out?.vz || 0) * .085, -.7, .7) : out?.vz || 0,
+    }
   }
   if (f.fouledBy && (!made || !g.halfcourt)) {
     // Finish the release at the contact site. A fouled miss isn't a field
@@ -6862,34 +6993,26 @@ function resolve(f) {
     else {
       flash(made ? 'And one • ' + p.name : 'Shooting foul · ' + f.fouledBy.name)
       g.ft = { p, left: made ? 1 : value }
-      placeFT()
+      if (made) holdNet279()
+      else placeFT()
     }
     foulCall270(f.fouledBy, p, value, made)
     return
   }
   if (g.ft) {
     if (--g.ft.left > 0) {
-      placeFT()
+      if (made) holdNet279()
+      else placeFT()
       return
     }
     g.ft = null
   }
-  if (g.arc276 || g.pr || made) {
-    const out = f.out
-    // A net takes side speed off a scored ball. Once it drops below
-    // the cords the ball continues into a floor bounce.
-    g.drop = {
-      x: target(p.s).x,
-      net: made,
-      vx: made ? clamp((out?.vx || 0) * 0.16, -0.95, 0.95) : out?.vx || 0,
-      vy: made ? -g.weave[6] : (out?.vy ?? -3.4),
-      vz: made ? clamp((out?.vz || 0) * 0.16, -0.95, 0.95) : out?.vz || 0,
-    }
-  }
   if (g.arc276) return rackScored276(f)
   if (g.pr) {
-    g.dead = 0.72
-    g.after = 'practice'
+    // Free shooting only waits long enough to see the net or rim response.
+    const free = drill === 0 && !g.workout
+    g.dead = free ? 0.35 : 0.72
+    g.after = free ? 'shootaround' : 'practice'
     return
   }
   if (made) {
@@ -6978,6 +7101,19 @@ function resolve(f) {
   }
 }
 function fly(dt) {
+  const shot=g.flight, rise=shot.rise278
+  if (rise) {
+    const t=shot.time+dt
+    if (t<0) {
+      shot.time=t
+      const u=1+(1-rise.lift)*t/rise.length
+      g.ball=jumperLift278(shot.p,u,shot.p.lastGrip)
+      return
+    }
+    shot.a=jumperPoint278(shot.p)
+    shot.rise278=null
+    if (!shot.airball) launchArc270(shot,rise.delta,rise.clean,rise.seed)
+  }
   if (g.flight.scoop && finishScoop270(g.flight, dt)) return
   let f = g.flight,
     q = f.q,
@@ -7299,9 +7435,9 @@ function wingRead272(p) {
 // Reassess only on team reads, with hysteresis through the recovery.
 function showHelp272(c, attack, defense, o, rim, previous) {
   const settled = g.meter ? g.charge : g.handlerTime
-  if (!previous && settled < (g.meter ? 0.066 : 0.37)) return
+  if (!previous && settled < (g.meter ? 0.056 : 0.37)) return
   const mainGap = dist(c.primary, o)
-  if (mainGap < (previous ? 1.83 : 2.27)) return
+  if (mainGap < (previous ? 1.83 : g.meter ? 2.16 : 2.27)) return
   const threat = readSkill272(o, o.shoot)
   if (!g.meter && (threat < -0.24 || norm2(o.vx, o.vz) > 1.77)) return
   let best = Infinity
@@ -7315,10 +7451,12 @@ function showHelp272(c, attack, defense, o, rim, previous) {
     const staying = p === previous
     const watch = attack[c.match[p.slot]]
     const read = wingRead272(p)
-    if (gap > (g.meter ? 3.71 : 3.12) + 0.25 * read + 0.2 * threat ||
-        gap > mainGap - (staying ? 0 : 0.38) ||
+    // A visible gather gives the nearest free wing a little more
+    // latitude to step up. Leave the paint and live-dribble reads alone.
+    if (gap > (g.meter ? 3.88 : 3.12) + 0.25 * read + 0.2 * threat ||
+        gap > mainGap - (staying ? 0 : g.meter ? 0.3 : 0.38) ||
         dist(watch, rim) < 2.85 || dist(p, rim) < 2.42 ||
-        (!staying && (p.jt > 0 || p.land > 0.09 || settled < (g.meter ? 0.1 : 0.455) - 0.035 * read)))
+        (!staying && (p.jt > 0 || p.land > 0.09 || settled < (g.meter ? 0.084 : 0.455) - 0.035 * read)))
       continue
     // Don't leave a better shooter on the ball side merely to fake help.
     if (!g.meter && watch.shoot > o.shoot + 5 && watch.z * o.z > 0) continue
@@ -7674,7 +7812,8 @@ function cpuPlan(p, dt) {
       // Read the release before committing to a closeout. Stronger
       // defenders pick up the pass a little sooner.
       const passRead = perimeter && g.flight?.kind === 'pass' && !g.flight.inbound
-      const cue = passRead ? g.flight.time - clamp(0.05 - 0.001 * (p.def - 72) - 0.009 * readSkill, 0.023, 0.08) : 1
+      const delay = g.shotMix ? 0.044 : 0.05
+      const cue = passRead ? g.flight.time - clamp(delay - 0.001 * (p.def - 72) - 0.009 * readSkill, 0.023, 0.08) : 1
       const watch = cue < 0 ? g.flight.p : o
       const receiving = cue >= 0 && q === c?.receiver
       const ballSide = q === watch || receiving
@@ -7683,7 +7822,7 @@ function cpuPlan(p, dt) {
       // After a visible gather, close the last step instead of predicting
       // a drive and retreating. Ease back to normal spacing under control.
       const closeout = g.shotMix && o === q && g.meter && (showing || perimeter)
-        ? easeMotion((g.charge - 0.055 + 0.021 * readSkill) / 0.18) : 0
+        ? easeMotion((g.charge - 0.049 + 0.021 * readSkill) / 0.164) : 0
       let mark =
         (ballSide
           ? m > 9
@@ -7699,15 +7838,15 @@ function cpuPlan(p, dt) {
         mark += perimeter * (cushion + 0.61 * (1 - read)) / (cfg.defense || 1)
         if (g.shotMix && ballSide) {
           const open = easeMotion((gap - 1.25) / 0.68)
-          mark -= perimeter * (0.009 + 0.018 * readSkill + closeout * (0.014 + 0.116 * open))
+          mark -= perimeter * (0.009 + 0.018 * readSkill + closeout * (0.026 + 0.17 * open))
         }
       }
       if (g.press274 && !s && !help && m > 2.57) mark = motionMath.max(0.74, mark - (ballSide ? 0.31 : 0.47))
       if (help) mark = motionMath.min(1.48, m * 0.4)
-      if (showing) mark = 1.66 - 0.275 * closeout - 0.09 * readSkill
+      if (showing) mark = 1.66 - 0.34 * closeout - 0.09 * readSkill
       // A defender who is already set should show a hand instead of
       // taking a step away to reestablish the standard dribbling cushion.
-      if (closeout) mark -= closeout * motionMath.max(0, mark - motionMath.max(1.06, gap))
+      if (closeout) mark = motionMath.min(mark, motionMath.max(1.02, gap))
       if (g.clear) mark = 2.31
       let fraction = motionMath.min(0.88, mark / m)
       x = q.x + (rim.x - q.x) * fraction
@@ -7903,7 +8042,54 @@ function endPeriod() {
   flash(g.period > g.periods ? 'Overtime' : (g.periods === 2 ? 'Half ' : 'Quarter ') + g.period)
   sound('buzz')
 }
-function step(dt) {
+// A made first free throw or an and-one still has to exit the net.
+// Use the existing dead-ball interval so the next attempt isn't delayed.
+function holdNet279() {
+  g.after = 'nextFreeThrow'
+  g.ft.netAt = g.t
+  g.ft.timer = 0
+  g.dead = .65
+  g.owner = null
+}
+function stepDrop279(dt) {
+  const b = g.ball,
+    r = g.drop
+  if (r) {
+    const cords = r.net && b.y > 2.44 && g.weave
+    // Drag from the sleeve bleeds off speed until the top of the ball
+    // clears the bottom. Gravity alone takes over below it.
+    const accel = -9.81 - (cords ? 3.12 * r.vy : 0)
+    b.y += (r.vy + 0.5 * accel * dt) * dt
+    r.vy += accel * dt
+    if (cords) {
+      const strike = g.weave,
+        age = g.t - strike[1]
+      // Carry the incoming horizontal velocity across the plane. The
+      // narrow part of the net absorbs the impulse and recentres the ball.
+      const drag = motionMath.exp(-10 * age),
+        pull = motionMath.exp(-26 * age),
+        kick = age * pull + .085 * (age - (1-pull)/26)
+      // A shallow entry still has to clear the fixed ring and hooks.
+      const dx = strike[2] * drag + strike[4] * kick
+      const dz = strike[3] * drag + strike[5] * kick
+      const clearance = 0.0945 + 0.028 * easeMotion((2.99 - b.y) / 0.091)
+      const scale = clearance / motionMath.max(clearance, norm2(dx, dz))
+      b.x = r.x + dx * scale
+      b.z = dz * scale
+    } else {
+      b.x += r.vx * dt
+      b.z += r.vz * dt
+    }
+    if (b.y < 0.12) {
+      b.y = 0.12 + (0.12 - b.y) * 0.71
+      if (r.vy < -0.78) sound('bounce')
+      r.vy = motionMath.abs(r.vy) * 0.71
+      r.vx *= 0.91
+      r.vz *= 0.91
+    }
+  } else b.y = motionMath.max(0.12, b.y - dt * 4.6)
+}
+function step(dt, meterTick278) {
   if (g.opening) return
   g.t += dt
   if (g.sub275) {
@@ -7935,6 +8121,7 @@ function step(dt) {
   }
   g.green = (g.green || 0) - dt
   if (g.dead > 0) {
+    const shootaround = g.after === 'shootaround'
     g.dead -= dt
     if (g.call && g.dead < 1e-9) g.dead = 0
     // Leave the initial reach-in visible briefly before moving to the line.
@@ -7944,40 +8131,9 @@ function step(dt) {
     }
     if (g.call && g.dead <= 0) g.call = null
     if (g.after) {
-      const b = g.ball,
-        r = g.drop
-      if (r) {
-        const cords = r.net && b.y > 2.44 && g.weave
-        // Drag from the sleeve bleeds off speed until the top of the ball
-        // clears the bottom. Gravity alone takes over below it.
-        const accel = -9.81 - (cords ? 3.12 * r.vy : 0)
-        b.y += (r.vy + 0.5 * accel * dt) * dt
-        r.vy += accel * dt
-        if (cords) {
-          const strike = g.weave,
-            age = g.t - strike[1]
-          const drag = motionMath.exp(-10 * age),
-            kick = 0.36 * age * motionMath.exp(-14 * age)
-          // A shallow entry still has to clear the fixed ring and hooks.
-          const dx = strike[2] * drag + strike[4] * kick
-          const dz = strike[3] * drag + strike[5] * kick
-          const clearance = 0.0945 + 0.028 * easeMotion((2.99 - b.y) / 0.091)
-          const scale = clearance / motionMath.max(clearance, norm2(dx, dz))
-          b.x = r.x + dx * scale
-          b.z = dz * scale
-        } else {
-          b.x += r.vx * dt
-          b.z += r.vz * dt
-        }
-        if (b.y < 0.12) {
-          b.y = 0.12 + (0.12 - b.y) * 0.71
-          if (r.vy < -0.78) sound('bounce')
-          r.vy = motionMath.abs(r.vy) * 0.71
-          r.vx *= 0.91
-          r.vz *= 0.91
-        }
-      } else b.y = motionMath.max(0.12, b.y - dt * 4.6)
-      for (let p of g.ps) {
+      stepDrop279(dt)
+      // Shootaround uses the live movement step below, even as the ball drops.
+      if (!shootaround) for (let p of g.ps) {
         p.follow -= dt
         verticalStep(p, dt)
         footwork(p, dt)
@@ -7989,11 +8145,26 @@ function step(dt) {
           g.dead < 0.74 &&
           p.slot % 2 === 1
       }
+      if (g.after === 'nextFreeThrow' && (g.t-g.ft.netAt >= .31 || g.dead <= 0)) {
+        const left = g.dead
+        g.after = ''
+        g.drop = null
+        placeFT()
+        g.dead = left
+        return
+      }
       if (g.dead <= 0) {
         let a = g.after
         g.after = ''
         if (a === 'rack276') return rackNext276()
-        if (a === 'practice') {
+        if (shootaround) {
+          const p = mine()
+          g.drop = null
+          g.dead = 0
+          own(p)
+          p.catchY = p.h * 0.61
+          g.ball = handPos(p)
+        } else if (a === 'practice') {
           if (g.workout && mine().fga + mine().fta >= 5) {
             workoutResult()
             return
@@ -8004,7 +8175,7 @@ function step(dt) {
         else inbound(1 - g.attack, 'Baseline throw-in', true)
       }
     }
-    return
+    if (!shootaround) return
   }
   if (g.arc276) rackAuto276(dt)
   if (!g.arc276 && !g.pr && !g.ft && !g.flight?.inbound && !g.flight?.fouledBy) {
@@ -8043,10 +8214,14 @@ function step(dt) {
     }
   }
   if (g.meter) {
-    g.charge = motionMath.max(
-      g.charge + dt,
-      (performance.now() - g.startMeter) * 0.001 * (cfg.pace || 1),
-    )
+    // Timestamp each substep along the rendered frame. Three simulation
+    // steps on one 30 Hz frame must not charge the meter an extra 22 ms.
+    // The server advances its own monotonic clock once per simulation tick.
+    if (g.clockMeter273 && Number.isFinite(meterTick278)) {
+      g.charge = motionMath.max(g.charge,(meterTick278-g.startMeter)*.001)
+    } else {
+      g.charge += dt / (cfg.pace || 1)
+    }
     if (
       g.owner &&
       !g.owner.lifted &&
@@ -9429,10 +9604,9 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
   p.box += ((protect ? 1 : 0) - p.box) * change
   p.pick +=
     ((g.pattern?.planted && !g.pattern.roll && p === g.picker && speed < 1.4 ? 1 : 0) - p.pick) * change
-  p.gather +=
-    ((planting ? motionMath.sin(pi * clamp(g.charge / ((g.zoneShot?.aim || 0.65) * 0.86), 0, 1)) : 0) -
-      p.gather) *
-    motionMath.min(1, dt * 22)
+  const liftTime = p.cpuRise>0 ? 1-p.cpuRise/(marker < 2.55 ? .22 : .31) : g.charge/(g.zoneShot?.aim || .65)
+  const gather = planting ? motionMath.sin(pi*clamp(liftTime/.79,0,1)) : 0
+  p.gather += (gather-p.gather)*motionMath.min(1,dt*22)
   if (ball && !planting && !g.ft) {
     p.previousBounce = p.bounce % 1
     if (motion && p.trick !== 'Hesitation' && p.trick !== 'Stepback') p.bounce = 0.5 + 1 - p.move / p.moveTime
@@ -9552,9 +9726,11 @@ function footwork(p, dt, walking275=false) {
     (1 - 0.28 * p.defense * motionMath.abs(p.turn))
   let span = clamp((0.5 * stride) / motionMath.max(0.65, v), 0.158, 0.35),
     air = p.jt > 0 && p.jt <= p.flightTime,
+    jumper = (p===g.owner && (g.meter || p.cpuRise>0) && !g.floater && !p.lineForm && dist(p,target(p.s))>=2.55)
+      || (p.follow>0 && (p.finishType==='Jumper' || p.finishType==='Three-pointer' || p.finishType==='Fadeaway')),
     wide =
       H * (0.129 + 0.079 * p.defense + 0.047 * p.pick + 0.035 * p.bend - 0.032 * motionMath.min(v / 5, 1)),
-    knee = (p.hand || 1) * (p.jam === 1 ? 0.21 : p.jam === 4 ? 0.38 : p.follow > 0 && p.peak > 0.49 ? 1 : 0.32)
+    knee = jumper ? .11*p.form.hand : (p.hand || 1) * (p.jam === 1 ? 0.21 : p.jam === 4 ? 0.38 : p.follow > 0 && p.peak > 0.49 ? 1 : 0.32)
   p.tempo += (clamp(v / 5.9, 0, 1) - p.tempo) * motionMath.min(1, dt * 16)
   if (v > 0.12 && !air) p.step += (TAU * dt * v) / stride
   p.stepIn -= dt
@@ -9562,7 +9738,7 @@ function footwork(p, dt, walking275=false) {
   for (let j = 0; j < 2; j++) {
     let a = p.feet[j],
       s = j ? 1 : -1,
-      fore = s * (0.04 + 0.03 * p.defense) * H,
+      fore = s * (jumper ? p.form.hand*.054 : (0.04 + 0.03 * p.defense)) * H,
       x = p.x + s * wide * cs + fore * sn,
       z = p.z - s * wide * sn + fore * cs,
       yaw = p.ang + s * (0.083 + 0.114 * p.defense) + p.hips
@@ -9585,14 +9761,16 @@ function footwork(p, dt, walking275=false) {
         drive = s * knee,
         blend = easeMotion((p.flightTime - p.jt) / 0.145),
         reach = easeMotion((u - 0.68) / 0.32),
-        forefoot = (0.245 * drive - 0.143) * tuck * H,
+        // A two-foot jumper sweeps slightly towards the rim and lands
+        // in balance. Keep the pronounced knee drive for rim finishes.
+        forefoot = (jumper ? .035+.082*drive : .245*drive-.143) * tuck * H,
         stepAhead = (reach * clamp(v * 0.028, 0, 0.158)) / (v || 1),
         balance = reach * s * 0.042 * H
       const tx = x + sn * forefoot + p.vx * stepAhead + cs * balance
       const tz = z + cs * forefoot + p.vz * stepAhead - sn * balance
       a.x = (p.x + a.launchX) * (1 - blend) + tx * blend
       a.z = (p.z + a.launchZ) * (1 - blend) + tz * blend
-      a.lift = a.launchLift * (1 - blend) + (0.085 + 0.145 * motionMath.max(0, drive)) * H * tuck * blend
+      a.lift = a.launchLift * (1 - blend) + (jumper ? .034-.04*drive : .085+.145*motionMath.max(0,drive)) * H * tuck * blend
       a.pitch = a.launchPitch * (1 - blend) + tuck * (0.29 - 0.14 * drive) * blend
       a.yaw = a.launchYaw + angleDelta(yaw, a.launchYaw) * blend
       a.progress = 1
@@ -10123,7 +10301,8 @@ function showParty(d) {
  <p>Send this code to a friend. They can select <b>Join with code</b> in Online & Ranked.</p>`
  }
  <div class="partyActions">${ranked ? '' : btn('Copy code', 'copyInvite()', 'pri')}${btn(ranked ? 'Cancel search' : 'Close room', 'exitDuel()')}</div>
- <div class="partyTimer" aria-live="off" id="waitRoom">Waiting for player two…</div>
+ <div class="partyTimer" role="timer" aria-live="off">${ranked ? 'Search time' : 'Room open'} &nbsp;·&nbsp; <strong id="waitRoom" style="font-variant-numeric:tabular-nums">00:00</strong></div>
+ <p id="roomNote" role="status"></p>
  <div id="copyNote" role="status"></div></section></div>`,
     exitDuel,
   )
@@ -10321,7 +10500,28 @@ async function closeStaleRoom() {
     go.disabled = false
   }
 }
+// Keep the queue clock independent of slow or retried lobby requests.
+// Schedule each tick against the next whole second from the original
+// start, so a delayed frame or a background tab cannot accumulate drift.
+function startWaitClock278(d) {
+  const value = $('waitRoom'), start = d.stamp
+  const tick = () => {
+    if (duel !== d || d.saved || !value || value.isConnected === false) return
+    const elapsed = Math.max(0, performance.now() - start)
+    const current = clock(Math.floor(elapsed / 1000)).padStart(5, '0')
+    if (value.textContent !== current) value.textContent = current
+    d.waitTick278 = setTimeout(tick, Math.ceil(1000 - elapsed % 1000))
+  }
+  clearTimeout(d.waitTick278)
+  tick()
+}
+function stopWaiting278(d) {
+  clearTimeout(d.waitTick278)
+  clearTimeout(d.poll)
+  d.waitTick278 = d.poll = null
+}
 function enterRoom(room) {
+  if (duel) stopWaiting278(duel)
   const d = (duel = {
     ...room,
     ready: false,
@@ -10334,6 +10534,7 @@ function enterRoom(room) {
   })
   if (room.stage === 'playing') return connectMatch(d)
   showParty(d)
+  startWaitClock278(d)
   const poll = async () => {
     if (d !== duel) return
     try {
@@ -10350,13 +10551,9 @@ function enterRoom(room) {
         return
       }
       if (result.stage !== 'waiting') return exitDuel('Room closed. Please start a new search.')
-      leagueMessage(
-        $('waitRoom'),
-        (d.ranked ? 'Search time  ·  ' : 'Room open  ·  ') +
-          clock(Math.floor((performance.now() - d.stamp) / 1000)),
-      )
+      if ($('roomNote')?.textContent) leagueMessage($('roomNote'), '')
     } catch (e) {
-      if (d === duel) leagueMessage($('waitRoom'), cloudProblem(e), true)
+      if (d === duel) leagueMessage($('roomNote'), cloudProblem(e), true)
     }
     if (d === duel) d.poll = setTimeout(poll, 2100)
   }
@@ -10370,7 +10567,7 @@ function cleanDuel(notify = true) {
   duel = null
   clearInterval(d.beat)
   clearInterval(d.pulse)
-  clearTimeout(d.poll)
+  stopWaiting278(d)
   clearTimeout(d.confirmTimer)
   clearTimeout(d.reconnectTimer)
   clearInterval(d.finalTimer)
@@ -10418,6 +10615,7 @@ function rankedSettingLocked(key) {
 function matchSettings26(saved, ranked) {
   const active = { ...saved }
   delete active.release
+  active.meterSize=meterSize278(active.meterSize)
   if (!ranked) return Object.assign(active, privateRules26)
   for (const [key, value] of Object.entries(rankedRules26)) {
     // Lock in place for the whole match, including reconnects and late UI events.
@@ -10432,6 +10630,7 @@ function matchSettings26(saved, ranked) {
 }
 async function connectMatch(d) {
   if (d !== duel || d.saved) return
+  stopWaiting278(d)
   try {
     d.stamp = performance.now()
     if (!d.teams.every(usableTeam)) return exitDuel('Choose an active team from the latest release.')
@@ -11681,7 +11880,7 @@ document.addEventListener('visibilitychange', resumeBoard)
 addEventListener('online', resumeBoard)
 function sendReady(d) {
   if (!g || d !== duel || d.done) return
-  const msg = { type: 'hello', v: 277, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
+  const msg = { type: 'hello', v: 279, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
   if(d.ranked && d.pauseSeq) msg.pauseSeq=d.pauseSeq
   msg.bug = preferredBug273(cfg.scorebug)
   if (!g.started || !d.peerAccepted) msg.order = orderFor(d.side)
@@ -11707,7 +11906,7 @@ function updateReady(d, msg) {
   )
 }
 function acceptReady(d, m) {
-  d.versionMismatch = m.v !== 277 || !!m.central !== !!d.central
+  d.versionMismatch = m.v !== 279 || !!m.central !== !!d.central
   if (d.versionMismatch) {
     updateReady(d)
     return
@@ -11883,6 +12082,12 @@ function menuBack273() {
   if (!d.hold273) return closeBreak273(d)
   if (d.pausedBy===d.side) requestBreak273(d,'resume')
 }
+function forfeitButton278(confirm=false) {
+  const flag='<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V4m0 1c6-5 10 4 16-1v10c-6 5-10-4-16 1" /></svg>'
+  return btn(flag + (confirm?'Forfeit game':'Forfeit'),
+    confirm?'forfeitMatch(duel)':"showBreak273(duel,'confirm')",
+    'breakQuit273'+(confirm?' quitConfirm278':''))
+}
 function showBreak273(d,section='main') {
   if (!d || d!==duel || !g || g.ended || (!d.hold273 && d.left?.[d.side]!==0)) return
   const me=d.side, mine=d.pausedBy===me, stopped=!!d.hold273
@@ -11901,12 +12106,12 @@ function showBreak273(d,section='main') {
       return field(label,'break_'+k,values,cfg[k]??initial,"changeMatch273('"+k+"', +this.value)")
     }).join('')+'</div><div class="breakFoot273"><span>Match only &nbsp; · &nbsp; 30 FPS</span>'+btn('Done','showBreak273(duel)','pri')+'</div>'
   } else if(section==='confirm') {
-    body='<p class="breakWarning273">You’ll receive a ranked loss and your opponent will get the win.</p><div class="breakActions273">'+btn('Cancel','showBreak273(duel)')+btn('Forfeit game','forfeitMatch(duel)','pri')+'</div>'
+    body='<p class="breakWarning273">Forfeiting gives you a ranked loss and your opponent the win.</p><div class="breakActions273">'+btn('Cancel','showBreak273(duel)')+forfeitButton278(true)+'</div>'
   } else {
     body='<div class="breakTeams273">'+sides+'</div><div class="breakActions273">'+
       (!stopped||mine?btn(stopped?'Resume':'Back to game','menuBack273()','pri'):'')+
       (stopped?btn('Settings',"showBreak273(duel,'settings')"):'')+
-      btn('Forfeit',"showBreak273(duel,'confirm')",'breakQuit273')+'</div>'
+      forfeitButton278()+'</div>'
   }
   d.pauseView273=section
   screenID='rankBreak'
@@ -13069,7 +13274,7 @@ function setOpening270(elapsed) {
   }
   state.actors = ps.map(p => Object.assign(Object.create(state), { attack: p.s }))
   screenID = 'opening'
-  menu.className = 'opBackdrop' + (duel?.ranked ? ' ranked276' : '')
+  menu.className = 'opBackdrop'
   menu.innerHTML = openingMarkup270()
   hud.style.display = 'none'
   g.opening = {
@@ -13142,7 +13347,8 @@ function warmTeam270(o, s, dt) {
   rebound.ang = Math.atan2(shooter.x-rebound.x, shooter.z-rebound.z)
   const p = shooter, actor = w.actors[start], receiver = w.actors[start+1]
   const grip = {x:p.x+goal*0.36, z:p.z*0.94, y:p.h*0.56}
-  const launch = {x:p.x+goal*0.29, z:p.z*0.94, y:p.h*1.09+0.284}
+  const launch = jumperPoint278(p)
+  launch.y+=.301*4*.38*.62
   const rim = {x:hoop,y:3.05,z:0}, catchAt = {x:hoop-goal*0.04,y:rebound.h*0.66,z:0}
   const u = clamp((a-1)/0.46,0,1)
   const flight = a - 1.46
@@ -13155,11 +13361,11 @@ function warmTeam270(o, s, dt) {
     actor.owner = p
     actor.meter = true
     p.cpuRise = (1-u)*0.31
-    ball = warmMix270(grip, launch, easeMotion(u))
+    ball = jumperLift278(p,u,grip)
     p.bend = 0.26 * Math.sin(pi*u)
   } else if (flight < 0.96) {
     ball = warmMix270(launch,rim,flight/0.96,9.81*0.96*0.96/8)
-    p.follow = Math.max(0,0.69-flight)
+    p.follow = Math.max(0,0.72-flight)
     p.finishType = 'Jumper'
     p.stroke = 0.3
   } else if (a < 2.74) {
@@ -13184,6 +13390,7 @@ function warmTeam270(o, s, dt) {
     const v = (flight+0.19)/0.5
     p.jump = 0.301 * (4*v*(1-v))
     p.jt = 0.5*(1-v)
+    if (flight<0) ball.y+=p.jump
   }
   const netTime = a - 2.42
   w.net[+(goal < 0)] = netTime > 0 ? Math.max(0,0.47-netTime) : 0
@@ -14600,10 +14807,10 @@ function rankReveal276() {
 }
 
 function displayScale276(h) {
-  return clamp(h/940,.55,1.54)*clamp(Number(cfg.meterSize)||1,.65,1.4)
+  return clamp(h/940,.55,1.54)*meterSize278(cfg.meterSize)
 }
 function meterPreview276(){
-  return '<div class="meterPreview276" id="meterPreview276"><div><b>Release at the tip</b><span>Hold to fill. Let go as the arc peaks. A late hold sends it back down.</span></div>'+
+  return '<div class="meterPreview276" id="meterPreview276"><div><b>Release at the tip</b><span>The arc speeds up as it fills. Release at the top before it drops.</span></div>'+
     ['OK','Great','Excellent'].map((key,i)=>'<figure><canvas id="cue276_'+i+'" width="152" height="244"></canvas><figcaption>'+key+'</figcaption></figure>').join('')+'</div>'
 }
 function drawPreview276(){
@@ -14612,14 +14819,14 @@ function drawPreview276(){
   box.hidden=cfg.meter===2
   if (box.hidden) return
   const aim=.533*peakTimeScale277
-  const zone={aim,width:.035*greenWidthScale277,range:aim*1.31}
+  const zone={aim,width:.035*greenWidthScale277*peakTolerance278,range:aim*1.31}
   for (let i=0;i<3;i++){
     const c=$('cue276_'+i)?.getContext('2d')
     if(!c) continue
     c.save()
     c.clearRect(0,0,152,244)
     c.translate(71,130)
-    const k=(cfg.meterSize||1)*.73
+    const k=meterSize278(cfg.meterSize)*.73
     c.scale(k,k)
     shotGauge(c,zone,[.713,.901,1][i]*aim/zone.range,i===2)
     c.restore()
@@ -14862,20 +15069,16 @@ function hudHint26() {
                         '   BLOCK     /     ESC   PAUSE'
 }
 
-// Both sides use the same time-domain cue. Go up to the very tip exactly
-// once, then drain. Widening the window affects only the last few pixels
-// of travel, never the instant of the peak.
+// Travel depends only on time, so an arriving defender never makes the
+// arc skip. The fill gains speed all the way to one sharp, predictable
+// peak. Reverse with the same slope. Long holds drain by auto-release.
 function peakFill276(z, ratio) {
-  // Reverse immediately. Even a slow free throw drains fully before
-  // the automatic late release at 1.16 seconds. Keep one scoring window.
   const delta = ratio*z.range - z.aim
   const descent = Math.min(z.aim, Math.max(z.width*2, 1.14-z.aim))
-  const miss = delta <= z.width ? Math.abs(delta) :
-    z.width + (delta-z.width)*(z.aim-z.width)/(descent-z.width)
-  if (miss >= z.aim) return 0
-  const speed = Math.min(1 / z.aim, 0.044 / z.width)
-  const k = Math.max(0, (miss - z.width) / (z.aim - z.width))
-  return clamp(1 - speed * miss - (1 - speed*z.aim)*k*k, 0, 1)
+  const late = clamp((delta-z.width)/(descent-z.width), 0, 1)
+  const miss = Math.abs(delta) + (z.aim-descent)*late*late
+  const u = clamp(1-miss/z.aim, 0, 1)
+  return u*(.76+.24*u)
 }
 function releaseColor276(z, delta, green) {
   return green ? '#32ff44' : Math.abs(delta) <= 2.18*z.width ? '#ffdc46' : '#36f5ec'
@@ -14913,32 +15116,9 @@ function shotGauge(c, z, ratio, green) {
   c.shadowBlur=0
   ribbon(.005,.995,.95,green ? '#b3ff68':'#789499')
   ribbon(.010,.990,1.95,'#081419')
-  const edge = .01+.98*amount
-  ribbon(.01,edge,1.9,color)
-  if (green) {
-    // Light blooms only after the official simulation confirms a make.
-    c.shadowColor='#8aff63'
-    c.shadowBlur=10
-    ribbon(.944,.994,1,'#baff8f')
-    ribbon(.970,1,1,'#ffffff')
-    c.shadowBlur=0
-    c.beginPath()
-    c.moveTo(-34,-98)
-    c.lineTo(-12,-101)
-    c.lineTo(-9,-114)
-    c.lineTo(-6,-101)
-    c.lineTo(15,-105)
-    c.lineTo(-6,-98)
-    c.lineTo(-8,-90)
-    c.lineTo(-11,-98)
-    c.closePath()
-    c.fillStyle='#ffffff'
-    c.fill()
-  } else {
-    if (amount>.01) ribbon(Math.max(.01,edge-.010),edge,1.9,'#ffffffa3')
-    // A coral cap is only drawn on the way back down, outside the window.
-    if (delta>z.width) ribbon(.974,.99,1.9,'#ff6e61')
-  }
+  // Use the same interior for the empty rail and full fill. No timing
+  // target, divider, end cap or extra headroom, even on the downswing.
+  ribbon(.010,.010+.980*amount,1.95,color)
 }
 
 function shotGaugeBox(W, H, bug, dock, safeTop) {
@@ -14953,7 +15133,7 @@ function shotGaugeBox(W, H, bug, dock, safeTop) {
   // same clock used to measure the button hold. Never predict a green.
   const charge = pull ? (pull.held ?? (performance.now() - pull.start)) * 0.001
     : !released && (duel ? !remote274(duel) && !p.s : g.clockMeter273) && Number.isFinite(g.startMeter)
-      ? (performance.now() - g.startMeter) * 0.001 * (cfg.pace || 1) : g.charge
+      ? (performance.now() - g.startMeter) * 0.001 : g.charge
   const ratio = released ? feedback.ratio : charge / zone.range
   if (![zone.aim, zone.width, zone.range, ratio].every(Number.isFinite)) return null
   const shot = { zone, ratio, side: p.s, clean: released && feedback.clean && cfg.hot !== 0 }
@@ -14969,6 +15149,7 @@ function shotGaugeBox(W, H, bug, dock, safeTop) {
   const y = clamp(py, safeTop + (head + 2) * scale, floor - (foot + 2) * scale)
   return {
     ...shot,
+    shooter: p,
     x,
     y,
     scale,
@@ -15091,13 +15272,9 @@ function drawScore() {
   if (g.started && !g.bench && !g.coach && !g.tip) {
     const rail = call ? null : shotGaugeBox(W, H, bug, dock, safeTop)
     for (let s = 0; s < (g.local ? 2 : 1); s++) {
-      // Leave the hands and ball unobstructed through the entire free
-      // throw. Reserve space below the control ring, even during recovery.
       if (g.arc276 && s!==g.attack) continue
       const p = mine(s),
-        lineLabel = p.lineForm > 0 || g.ft?.p === p || (g.pr && drill === 1),
-        [px, anchorY] = world.project(p.x, lineLabel ? 0 : p.jump + p.h + 0.21, p.z),
-        py = lineLabel ? anchorY + 29 + 23 * m : anchorY
+        [px, py] = world.project(p.x, p.jump + p.h + 0.21, p.z)
       const visible = py > 0 && py < H && px > 0 && px < W
       if (visible && cfg.labels !== 0) {
         c.font = 16 * m + 'px Display'
@@ -15108,7 +15285,15 @@ function drawScore() {
           ' ' +
           p.name.split(' ').slice(-1)[0].toUpperCase()
         const w = Math.min(W - 18, 208, c.measureText(name).width + 20)
-        let mx = clamp(px, w / 2 + 5, W - w / 2 - 5)
+        // Keep the tag at head height throughout the jump. Slide it to the
+        // open side of the shooter, leaving the hands and release visible.
+        const shooting = rail?.shooter === p || p.lineForm > 0 || g.ft?.p === p || (g.pr && drill === 1) ||
+          (p === g.owner && (g.meter || p.cpuRise > 0 || duel?.pull?.p === p)) ||
+          (p.follow > 0 && (p.finishType === 'Jumper' || p.finishType === 'Three-pointer' || p.finishType === 'Fadeaway'))
+        const gap = 24 * m
+        const toRight = px < w + gap + 5 && W - px >= w + gap + 5
+        const shift = shooting ? (toRight ? 1 : -1) * (w / 2 + gap) : 0
+        let mx = clamp(px + shift, w / 2 + 5, W - w / 2 - 5)
         let maxY = hudFloor26(H, mx - w / 2, w, bug, dock)
         const minY = safeTop + 27
         const baseline = clamp(py, minY, maxY)
@@ -15126,7 +15311,7 @@ function drawScore() {
           else maxY = Math.min(maxY, rail.top - 6)
           maxY = Math.min(maxY, hudFloor26(H, mx - w / 2, w, bug, dock))
         }
-        if (maxY >= minY && (!lineLabel || maxY >= py)) {
+        if (maxY >= minY) {
           const my = clamp(py, minY, maxY)
           rect(mx - w / 2, my - 25, w, 23, '#050816e8')
           text(name, mx, my - 13, 16 * m, 'white', 'center', w - 12)
@@ -15322,8 +15507,10 @@ function frame(t) {
   // jitter at 30 Hz would otherwise alternate two steps with four, even
   // when the actual elapsed time is consistently three steps per paint.
   const slack = ranked ? 1 / 180 : 0
+  const frameClock = g.meter && g.clockMeter273 ? performance.now() : undefined
   while (lag + slack >= 1 / 90 && g && !g.paused) {
-    step(1 / 90)
+    const remaining = Math.max(0, lag - 1 / 90)
+    step(1 / 90, frameClock === undefined ? undefined : frameClock-1000*remaining/(cfg.pace || 1))
     lag -= 1 / 90
     if (!duel && g && !g.paused && !g.arc276 && lag >= 1 / 90) recordReplay26()
   }
@@ -15352,7 +15539,9 @@ function pollPad() {
   pads.forEach((pad, index) => {
     let s = duel ? 0 : g?.local ? (pads.length === 1 ? cfg.padSide || 0 : index) : 0
     let heldSide = held[index] ?? (held[index] = [])
-    let sticks = [0, 1].map((i) => (Math.abs(pad.axes[i]) > 0.18 ? pad.axes[i] : 0))
+    // A radial dead zone keeps the intended angle on soft diagonal passes.
+    const ax = pad.axes[0] || 0, az = pad.axes[1] || 0
+    const sticks = ax*ax + az*az > .18*.18 ? [ax, az] : [0, 0]
     if (screenID === 'replay' && index === 0) replayStick26(pad)
     if (screenID === 'home') stickHome25(index, sticks[0], sticks[1])
     if (s) axes2 = sticks
@@ -15994,7 +16183,7 @@ function attach274(server, verify=membership, warmup=6400) {
 }
 if(require.main===module) {
   const transport=attach274(app)
-  app.listen(port,'0.0.0.0',()=>console.log('The League 2.7.7 listening on port '+port))
+  app.listen(port,'0.0.0.0',()=>console.log('The League 2.7.9 listening on port '+port))
   process.on('SIGTERM',()=>{
     for(const c of transport.wss.clients) c.terminate()
     app.close()

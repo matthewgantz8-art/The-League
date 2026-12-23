@@ -6,7 +6,7 @@ const path = require('node:path')
 const zlib = require('node:zlib')
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8")
 const marker = "const courtHosted274 = false"
-if (!html.includes(marker)) throw Error("Install the matching 2.7.4 index.html")
+if (!html.includes(marker)) throw Error("Install the matching 2.7.5 index.html")
 const raw = Buffer.from(html.replace(marker, "const courtHosted274 = true"))
 const gz = zlib.gzipSync(raw, { level: 4 })
 const port = Number(process.env.PORT || 8080)
@@ -5140,6 +5140,7 @@ function kickoff(workout = false, scenario = null) {
   prepareGame()
 }
 function stopGame() {
+  hideSubs275()
   if (g) {
     g.paused = true
     ambience()
@@ -5493,6 +5494,9 @@ function timingZone(p, floater = g.floater) {
         )) *
     (g.local ? 1 : clamp(1 - difficulty() * 0.088, 0.72, 1.09))
   if (!ft && !lay) aim += p.jumper === 1 ? -0.105 : p.jumper === 2 ? 0.085 : 0
+  // Advance the cue on jumpers without shrinking the real-time release
+  // window. Both the local gauge and the match simulation use this clock.
+  if (manual(p) && !ft && !lay && !floater) aim *= 0.86
   if (three) width *= corner ? 0.51 : 0.62
   // The shooting guard's advantage is getting square off a pass, not
   // making every jumper. Keep the existing difficulty and corner penalty.
@@ -5522,6 +5526,7 @@ function timingZone(p, floater = g.floater) {
 
 function action(code, down, s = 0, remoteHold, edgeTime) {
   let k = pressed(s)
+  if (g?.sub275) return
   k[code] = down
   if (!g || g.paused || g.ended || g.opening || (s && !g.local)) return
   if (code === 'Escape' && down) {
@@ -5624,21 +5629,9 @@ function action(code, down, s = 0, remoteHold, edgeTime) {
   if (o === p) {
     if (g.meter) return
     if (['KeyE', 'KeyB', 'KeyO', 'KeyL'].includes(code)) {
-      let [x, z] = moveInput(s),
-        goal = target(s),
-        grade = (q) => {
-          let d = dist(p, q)
-          return (
-            (((q.x - p.x) * x + (q.z - p.z) * z) / (d + 0.01)) * 12 +
-            (code === 'KeyL' ? -dist(q, goal) * 2 : -0.3 * d - 0.44 * dist(q, goal)) +
-            motionMath.min(4, pressure(q)) * (cfg.assist ?? 1) * 1.5
-          )
-        }
-      let q = on(s)
-        .filter((q) => q !== p)
-        .sort((a, b) => grade(b) - grade(a))[0]
-      if (q)
-        pass(p, q, { KeyE: 'Chest pass', KeyB: 'Bounce pass', KeyO: 'Overhead', KeyL: 'Alley-oop' }[code])
+      const kind = { KeyE: 'Chest pass', KeyB: 'Bounce pass', KeyO: 'Overhead', KeyL: 'Alley-oop' }[code]
+      const q = passReceiver275(p, kind)
+      if (q) pass(p, q, kind)
     }
     if (code === 'KeyQ' && g.n > 1) {
       if (startScreen(p)) flash(g.pattern.pop ? 'Pick & pop' : 'Pick & roll', 0.86)
@@ -5824,6 +5817,57 @@ function passDuration270(p, kind, distance) {
     : kind === 'Overhead' ? 0.34 : 0.22
   return motionMath.max(minimum, distance / passSpeed270(p, kind, distance))
 }
+// Only evaluated on a manual pass. Aim at the player we see now, but judge
+// defensive traffic at the lead point where this type of pass will arrive.
+function passReceiver275(p, kind) {
+  const [x,z] = moveInput(p.s), aim = norm2(x,z) > 0.16
+  const assist = cfg.assist ?? 1, hoop = target(p.s), defense = on(1-p.s)
+  let pick = null, best = -Infinity
+  for (const q of on(p.s)) {
+    if (q === p) continue
+    const sx = q.x-p.x, sz = q.z-p.z, d = norm2(sx,sz)
+    if (kind === 'Alley-oop') {
+      const grade = (sx*x+sz*z)/(d+0.01)*12 - dist(q,hoop)*2 + motionMath.min(4,pressure(q))*assist*1.5
+      if (grade > best) { pick = q; best = grade }
+      continue
+    }
+    const duration = passDuration270(p,kind,d)
+    const catchAt = leadPass275(q,duration)
+    const dx = catchAt.x-p.x, dz = catchAt.z-p.z
+    const length2 = motionMath.max(0.01,dx*dx+dz*dz)
+    let gap = 4, risk = 0
+    for (const r of defense) {
+      const u = clamp(((r.x-p.x)*dx + (r.z-p.z)*dz)/length2,0,1)
+      const look = motionMath.min(0.29, 0.075+u*duration)
+      const rx = r.x-p.x+r.vx*look, rz = r.z-p.z+r.vz*look
+      gap = motionMath.min(gap,dist(r,catchAt)+0.15,norm2(rx-dx,rz-dz))
+      const v = (rx*dx+rz*dz)/length2
+      if (v < 0.075 || v > 0.93) continue
+      const lane = norm2(rx-v*dx,rz-v*dz)
+      const clears = kind === 'Overhead' && v < 0.78 && r.jump < 0.12
+      risk = motionMath.max(risk,clamp((1.02-lane)/0.73,0,1)*(clears ? 0.28 : 1))
+    }
+    const range = dist(catchAt,hoop)
+    const open = clamp((gap-0.5)/2.2,0,1)
+    const arc = range < col3()+1.6 && outsideArc({...catchAt,s:p.s})
+    const chance = range < 2.35 ? 1.35 : arc ? 0.84 : 0
+    const backcourt = g.crossed && catchAt.x*dir(p.s)<-0.38
+    const read = open*(3+chance) - 2.5*risk - d*0.12 - motionMath.max(0,d-12)*0.45 - (backcourt ? 7 : 0)
+    // Angular error stays sensitive between nearly parallel targets. Even a
+    // light stick tilt is a direction. With no tilt favor clear outlets.
+    const angle = aim ? motionMath.atan2(motionMath.abs(sz*x-sx*z),sx*x+sz*z) : 0
+    const grade = aim ? -angle*16 + clamp(read,-4,4)*(0.16+assist*0.34) : read
+    if (grade > best) { pick = q; best = grade }
+  }
+  return pick
+}
+function leadPass275(q,duration) {
+  const lead = motionMath.min(0.22,duration*0.46)
+  return {
+    x: clamp(q.x+q.vx*lead,-g.half+0.53,g.half-0.53),
+    z: clamp(q.z+q.vz*lead,-7.03,7.03),
+  }
+}
 function pass(p, q, kind) {
   if (!q || p === q || g.flight || g.ft || g.meter) return
   let d = dist(p, q),
@@ -5832,11 +5876,9 @@ function pass(p, q, kind) {
   p.passing = 0.292
   p.passKind = kind
   p.passAngle = motionMath.atan2(q.x - p.x, q.z - p.z)
-  let lead = motionMath.min(0.22, dur * 0.46)
   let startHeight = kind === 'Overhead' ? p.h * 1.02 : p.h * 0.654
   let end = {
-    x: clamp(q.x + q.vx * lead, -g.half + 0.53, g.half - 0.53),
-    z: clamp(q.z + q.vz * lead, -7.03, 7.03),
+    ...leadPass275(q,dur),
     y: q.h * (lob ? 1.14 : 0.679),
   }
   // Lift out of the actual dribble before releasing, especially on overhead
@@ -6367,8 +6409,7 @@ function shoot(p, timing, released = false) {
   let timingBonus = human
     ? 0.435 * motionMath.exp(-0.34 * margin ** 2) - 0.355 * clamp((margin - 1.2) / 3.4, 0, 1)
     : difficulty() * 0.036 + (three ? 0.072 : 0.031)
-  // Slightly early or late jumpers can still drop. A centered release,
-  // a badly missed cue or a deep heave keeps its previous probability.
+  // Slightly early or late jumpers can still drop.
   if (human && !ft && !lay && margin < 2.8 && depth < 2.2) {
     const edge = easeMotion(margin / 0.95) * (1 - easeMotion((margin - 1.2) / 1.6))
     timingBonus += (three ? 0.021 : 0.012) * edge * (1 - easeMotion((depth - 0.8) / 1.4))
@@ -6404,6 +6445,21 @@ function shoot(p, timing, released = false) {
   let deepPenalty = motionMath.exp(
     -motionMath.max(0, depth - clamp(1.05 + (p.shoot - 76) * 0.023, 0.44, 1.54)) * 0.47,
   )
+  const exact = motionMath.abs(delta) <= zone.width + 1e-9,
+    timed = released || (ft && g.feedback?.pending && g.feedback.p === p && g.feedback.released),
+    synced = duel && (p.s === 1 || duel.server274) ? !g.releaseUncertain : !staleMarker273(g.shownDelta273, zone)
+  // Reward the visible yellow band on open threes. Fade the boost smoothly
+  // at its edges, with no extra help for heaves or smothered shots.
+  if (human && three && !ft && timed && synced && zone.arcWidth) {
+    const error = motionMath.abs(delta) / zone.width
+    const touch = 1 - easeMotion((error - 0.72) / 0.68)
+    const space = easeMotion((gap - 0.86) / 1.19)
+    const range = 1 - easeMotion((depth - 0.8) / 1.35)
+    const legs = clamp(1 - 0.7 * zone.moving - 0.004 * (100 - p.energy), 0, 1)
+    const bonus = 0.058 * touch * space * range * legs * (corner ? 0.76 : 1)
+    chance += bonus
+    cap = motionMath.min(0.932, cap + bonus)
+  }
   let probability = clamp(chance, depth > 3 ? 0.00032 : 0.011, cap) * deepPenalty
   let blocked =
       close &&
@@ -6416,10 +6472,7 @@ function shoot(p, timing, released = false) {
     made = !blocked && motionMath.random() < probability
   // A timing fallback on a stalled connection can still grade the shot,
   // but it cannot award a green for an unverified guest release.
-  const exact = motionMath.abs(delta) <= zone.width + 1e-9,
-    timed = released || (ft && g.feedback?.pending && g.feedback.p === p && g.feedback.released),
-    synced = duel && (p.s === 1 || duel.server274) ? !g.releaseUncertain : !staleMarker273(g.shownDelta273, zone),
-    clean = !!timed && synced && exact && made && gap > 1.09 && d < col3() + clamp(1.12 + 0.021 * (p.shoot - 76), 0.55, 1.55)
+  const clean = !!timed && synced && exact && made && gap > 1.09 && d < col3() + clamp(1.12 + 0.021 * (p.shoot - 76), 0.55, 1.55)
 
   let value = ft ? 1 : three ? 3 : 2
   if (human) {
@@ -6835,6 +6888,11 @@ function fly(dt) {
       (o.x - d.x) * motionMath.sin(d.ang) + (o.z - d.z) * motionMath.cos(d.ang) > -0.16 &&
       o.y < d.h * 1.19 + d.jump + (blockSkill(d) - 70) * 0.0044
     ) {
+      if (g.feedback?.p === f.p) {
+        g.green = 0
+        g.feedback.clean = false
+        g.feedback.label = 'BLOCKED'
+      }
       if (touchOut270(f, d)) return
       f.lastTouch = d
       d.blk++
@@ -7695,7 +7753,6 @@ function cpuPlan(p, dt) {
   return [x, z, v]
 }
 function endPeriod() {
-  if (g.bench) returnToPlay()
   if (g.period >= g.periods && g.score[0] !== g.score[1]) {
     finish()
     return
@@ -7703,7 +7760,7 @@ function endPeriod() {
   g.period++
   g.teamF = [0, 0]
   g.time = g.period > g.periods ? motionMath.max(20, g.periodLength * 0.5) : g.periodLength
-  rotateTired()
+  rotateTired("Period break")
   for (let p of g.ps) p.energy = motionMath.min(100, p.energy + 34)
   if (g.period > g.periods) {
     reset(0, true)
@@ -7720,6 +7777,12 @@ function endPeriod() {
 function step(dt) {
   if (g.opening) return
   g.t += dt
+  if (g.sub275) {
+    const scene=g.sub275
+    scene.elapsed+=dt/(cfg.pace || 1)
+    if (scene.elapsed>=scene.duration) finishSub275(scene.id)
+    return
+  }
   if (g.weave && g.t - g.weave[1] >= (g.weave[8] ? 0.23 : cordLife)) g.weave = null
   for (let i = 0; i < 2; i++) g.net[i] = motionMath.max(0, g.net[i] - dt)
   g.show -= dt
@@ -7731,7 +7794,6 @@ function step(dt) {
     tipStep(dt)
     return
   }
-  if (benchLogic()) return
   if (g.inbound && g.dead <= 0) {
     let a = g.inbound
     a.t += dt
@@ -7748,6 +7810,9 @@ function step(dt) {
     if (g.call && g.dead < 1e-9) g.dead = 0
     // Leave the initial reach-in visible briefly before moving to the line.
     if (g.ft?.wait && (g.dead <= 0 || (g.call && g.call.span - g.dead >= 0.31))) placeFT()
+    if (g.dead <= 0 && !g.after && (g.ft || (g.call && g.inbound))) {
+      rotateTired(g.ft ? 'Free throw' : 'Dead ball')
+    }
     if (g.call && g.dead <= 0) g.call = null
     if (g.after) {
       const b = g.ball,
@@ -7798,7 +7863,6 @@ function step(dt) {
       if (g.dead <= 0) {
         let a = g.after
         g.after = ''
-        rotateTired()
         if (a === 'practice') {
           if (g.workout && mine().fga + mine().fta >= 5) {
             workoutResult()
@@ -8022,31 +8086,6 @@ function step(dt) {
         violation270(p, call)
       }
     }
-  }
-}
-
-function rotateTired() {
-  if (g.bt || g.pr) return
-  for (let s = 0; s < 2; s++) {
-    let bench = g.rosters[s]
-      .filter((p) => !g.ps.includes(p) && p.foul < (g.pro ? 6 : 5))
-      .sort((a, b) => b.energy - a.energy + (b.ovr - a.ovr) * 1.1)
-    for (let p of on(s)
-      .slice()
-      .sort((a, b) => a.energy - b.energy)) {
-      if (p.custom || !bench.length) continue
-      let q = bench[0]
-      if (
-        p.foul >= (g.pro ? 6 : 5) ||
-        (g.staff274 && !s ? coachSub274(p,q) :
-          (cfg.autoSub !== 0 || (s === 1 && !g.local)) && p.energy < 49 && q.energy > p.energy + 22)
-      ) {
-        q.slot = p.slot
-        g.ps[g.ps.indexOf(p)] = q
-        bench.shift()
-      }
-    }
-    for (let p of bench) p.energy = motionMath.min(p.energy + 10, 100)
   }
 }
 
@@ -8807,57 +8846,6 @@ function careerShift() {
   g.outAt = g.time * (role > 59 ? 0.53 : 0.81)
   g.backAt = g.time * (role > 59 ? 0.32 + role * 0.001 : 0.13 + role * 0.0045)
 }
-function benchLogic() {
-  if (
-    !g.lock ||
-    g.tip ||
-    g.inbound ||
-    g.ft ||
-    g.dead > 0 ||
-    g.flight ||
-    g.meter ||
-    g.period > g.periods ||
-    g.time < 0.35
-  )
-    return false
-  if (!g.sat && g.time <= g.outAt && g.time > g.backAt) {
-    let athlete = g.ps[g.control],
-      q = g.rosters[0].find((p) => !g.ps.includes(p) && !p.custom)
-    g.sat = true
-    if (!q) return false
-    swapCareer(athlete, q)
-    g.bench = { athlete, choice: true, fast: false }
-    g.paused = true
-    clearKeys()
-    screenID = 'bench'
-    backAction = () => watchBench(false)
-    menu.innerHTML = `<div class="ready"><section class="starting"><div class="cap">Road to Greatness &nbsp; / &nbsp; ${period()} ${clock(g.time)}</div><div class="heading">Subbed out</div><p>${esc(q.name)} checks in for you. You’re due back around ${clock(g.backAt)}.</p><div class="row">${btn('Watch game', 'watchBench(false)', 'pri')}${btn('Skip to return', 'watchBench(true)')}</div></section></div>`
-    return true
-  }
-  if (g.bench && g.time <= g.backAt) {
-    returnToPlay()
-    return true
-  }
-  return false
-}
-function swapCareer(p, q) {
-  for (let k of ['x', 'z', 'ang', 'slot', 'vx', 'vz']) q[k] = p[k]
-  resetMotion(q)
-  q.jump = q.jt = q.follow = q.block = 0
-  g.ps[g.control] = q
-  if (g.owner === p) g.owner = q
-  g.passFrom = null
-}
-function returnToPlay() {
-  if (!g.bench) return
-  swapCareer(g.ps[g.control], g.bench.athlete)
-  g.bench = null
-  g.ps[g.control].energy = motionMath.min(100, g.ps[g.control].energy + 24)
-  flash('Checked back in  •  ' + g.ps[g.control].name, 2)
-  g.dead = 0.68
-  clearKeys()
-  lag = 0
-}
 function watchBench(fast) {
   g.bench.choice = false
   g.bench.fast = fast
@@ -9374,13 +9362,13 @@ function separateBodies274(pass) {
 
 // Stance is anchored in world coordinates. A foot can change its placement
 // only during the swing or in the air. The last step finishes even at zero speed.
-function footwork(p, dt) {
+function footwork(p, dt, walking275=false) {
   let H = p.h / 1.87,
     v = norm2(p.vx, p.vz),
     sn = motionMath.sin(p.ang),
     cs = motionMath.cos(p.ang),
     slide = (p.vx * cs - p.vz * sn) / motionMath.max(1, v),
-    def = p.s !== g.attack && !g.loose ? clamp((5.35 - v) * 0.58, 0, 1) : 0
+    def = !walking275 && p.s !== g.attack && !g.loose ? clamp((5.35 - v) * 0.58, 0, 1) : 0
   if (!p.feet) {
     p.step = p.form.start
     p.turn = slide
@@ -10369,6 +10357,7 @@ async function subscribeCourt(d) {
   }
 }
 function netInput(code, down, s = 0, edgeTime) {
+  if (g?.sub275) return
   let d = duel
   if (!d) return action(code, down, s, undefined, edgeTime)
   if (s !== 0 || !g?.started || g.ended || g.opening) return
@@ -10482,6 +10471,7 @@ function courtPacket(state, packed = false) {
     t: state.t,
     dead: state.dead,
     call: state.call || undefined,
+    sub275: state.sub275 || undefined,
     ball: [state.ball.x, state.ball.y, state.ball.z].map(shortNumber),
     score: state.score.slice(),
     teamF: state.teamF.slice(),
@@ -10628,6 +10618,7 @@ function receiveDuel(d, m, server274 = false) {
   if (d !== duel || !m || !g || d.done) return
   if (d.central && !server274 && m.type !== 'hello' && m.type !== 'break') return
   d.stamp = performance.now()
+  if (m.type === 'skipSub' && !d.central && !d.side) return finishSub275(m.id)
   if (m.type === 'break') return hintBreak273(d,m)
   if (d.hold273 && (m.type === 'input' || m.type === 'tick')) return
   if (m.type === 'hello') {
@@ -10810,7 +10801,7 @@ function applyCourtPacket(m, d) {
   }
   const now = performance.now()
   const restart =
-    d.received == null || now - d.received > 380 || delta > 0.38 ||
+    g.sub275?.id !== m.sub275?.id || d.received == null || now - d.received > 380 || delta > 0.38 ||
     (m.inbound && !g.inbound) || (m.check && !g.check) || (m.tip && !g.tip)
   if (restart) d.lead = null
   d.blendLeft = restart ? 0 : clamp(delta, 0.032, 0.115)
@@ -10878,6 +10869,7 @@ function applyCourtPacket(m, d) {
   ])
     g[k] = m[k]
   g.dead = m.dead || 0
+  g.sub275 = readSub275(m.sub275)
   // The visitor reads the same decision and restart as the official clock.
   const call = m.call
   g.call = g.dead > 0 && call && Number.isFinite(call.span) && call.span > 0 &&
@@ -11512,7 +11504,7 @@ document.addEventListener('visibilitychange', resumeBoard)
 addEventListener('online', resumeBoard)
 function sendReady(d) {
   if (!g || d !== duel || d.done) return
-  const msg = { type: 'hello', v: 274, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
+  const msg = { type: 'hello', v: 275, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
   if(d.ranked && d.pauseSeq) msg.pauseSeq=d.pauseSeq
   msg.bug = preferredBug273(cfg.scorebug)
   if (!g.started || !d.peerAccepted) msg.order = orderFor(d.side)
@@ -11538,7 +11530,7 @@ function updateReady(d, msg) {
   )
 }
 function acceptReady(d, m) {
-  d.versionMismatch = m.v !== 274 || !!m.central !== !!d.central
+  d.versionMismatch = m.v !== 275 || !!m.central !== !!d.central
   if (d.versionMismatch) {
     updateReady(d)
     return
@@ -11916,7 +11908,7 @@ addEventListener('pagehide',()=>{
 // Never retain pointers to mutable players, live play calls or shot paths.
 const replaySpan26 = 20
 function recordReplay26(force = false) {
-  if (!g || duel || g.replay || !g.started || g.bench?.fast) return
+  if (!g || duel || g.replay || g.sub275 || !g.started || g.bench?.fast) return
   const frames = g.buf,
     prev = frames[frames.length - 1]
   if (prev && (prev.t >= g.t || (!force && g.t - prev.t < 1 / 33))) return
@@ -13816,6 +13808,236 @@ function openCourt274(d) {
   }
 }
 
+// The same rotation code runs in local play and on the match server.
+// Record roster IDs in the broadcast. Keep actor poses out of game state.
+function requestSub275(incoming, outgoing) {
+  if (!g?.paused || duel || g.lock || g.bt || g.pr || g.ended || g.sub275) return
+  const p = g.ps[outgoing], q = p && g.rosters[p.s][incoming]
+  if (!q || (p.s && !g.local) || g.ps.includes(q) || q.foul >= (g.pro ? 6 : 5)) return
+  ;(g.requests275 ??= [null,null])[p.s] = {p,q}
+  pauseMenu()
+}
+function queueInfo275(s) {
+  const req = g.requests275?.[s]
+  return req ? '<p class="queue275">Queued &nbsp;·&nbsp; ' + esc(req.q.name) + ' for ' + esc(req.p.name) +
+    ' at the next eligible stoppage.</p>' + btn('Cancel sub','g.requests275['+s+']=null, pauseMenu()','small') : ''
+}
+function rotateTired(why='Period break') {
+  if (!g || g.bt || g.pr || g.ended || g.sub275 || g.n !== 5) return
+  const intermission = why === 'Period break'
+  const cap = g.pro ? 6 : 5, mandatory = g.ft?.left > 1, rows = []
+  const now = (g.period-1)*g.periodLength + g.periodLength - g.time
+  const last = g.lastSub275 ??= [0,0]
+  const before = g.ps.slice()
+  for (let s=0;s<2;s++) {
+    const reserves = g.rosters[s].filter(p=>!before.includes(p))
+    const available = reserves.filter(p=>p.foul < cap && !p.custom)
+    const first = rows.length
+    const req = g.requests275?.[s]
+    const next = (p) => {
+      const value = q => q.energy*0.68 + q.ovr + (q.pos === p.pos ? 11 : 0) -
+        Math.min(11,Math.abs(q.h-p.h)*58)
+      return available.sort((a,b)=>value(b)-value(a))[0]
+    }
+    function replace(p,q) {
+      if (!p || !q || p===g.ft?.p || !g.ps.includes(p) || g.ps.includes(q) ||
+          q.foul >= cap || p.s!==s || q.s!==s || !before.includes(p)) return false
+      const slot = g.ps.indexOf(p)
+      const j = available.indexOf(q)
+      if (j!==-1) available.splice(j,1)
+      resetMotion(q)
+      Object.assign(q,{x:p.x,z:p.z,ang:p.ang,slot:p.slot,vx:0,vz:0,cheer:false})
+      g.ps[slot]=q
+      if (g.owner===p) {g.owner=q; g.ball=handPos(q)}
+      const a = g.inbound
+      if (a) {
+        for (const k of ['p','target']) if (a[k]===p) a[k]=q
+        for (const list of [a.cuts,a.guards]) {
+          const i=list.indexOf(p)
+          if (i>=0) list[i]=q
+        }
+      }
+      if (!s && g.staff274?.focus===p.idx) g.staff274.focus=-1
+      if (req && (req.p===p || req.q===q)) g.requests275[s]=null
+      rows.push([s,p.idx,q.idx,reserves.indexOf(q)])
+      return true
+    }
+    // Mandatory disqualifications outrank a coach's queued change.
+    for (const p of on(s).slice()) if (p.foul>=cap) {
+      const q=req?.p===p && available.includes(req.q) ? req.q : next(p)
+      if (replace(p,q) && p.custom && g.lock) {
+        g.sat=true
+        g.bench={athlete:p,fast:false,fouled:true,prompt:true}
+      }
+    }
+    if (!mandatory) {
+      if (!s && g.lock) {
+        const p = g.ps[g.control]
+        if (g.bench && !g.bench.fouled && (intermission || g.time<=g.backAt)) {
+          if (replace(p,g.bench.athlete)) {
+            g.bench=null
+            g.ps[g.control].energy=Math.min(100,g.ps[g.control].energy+24)
+          }
+        } else if (!g.bench && !intermission && !g.sat && g.period<=g.periods &&
+          g.time<=g.outAt && g.time>g.backAt && p.custom && replace(p,next(p))) {
+          g.sat=true
+          g.bench={athlete:p,fast:false,prompt:true}
+        }
+      }
+      if (req && g.requests275[s] && available.includes(req.q)) replace(req.p,req.q)
+      const coached = !s && g.staff274
+      const automatic = coached ? g.staff274.rotation!==2 : cfg.autoSub!==0 || (s && !g.local)
+      const gap = now-last[s]
+      if (!req && automatic && rows.length===first && available.length &&
+          (!last[s] || gap>=Math.max(60, Math.min(105,g.periodLength*0.55)))) {
+        const rest = on(s).filter(p=>p!==g.ft?.p && !p.custom && !(g.lock && !s && p===g.ps[g.control]))
+        const p=rest.sort((a,b)=>a.energy-b.energy || b.mins-a.mins)[0]
+        if (p) {
+          const q=next(p)
+          const fatigued = coached ? coachSub274(p,q) : p.energy<49 && q.energy>p.energy+22
+          // Short games don't need a full rotation. Stagger the two benches.
+          const rotation = !coached && !g.bench && p.mins>=1.25 && cfg.fatigue!==0 && g.period<=g.periods &&
+            gap >= Math.max(92,Math.min(185,g.periodLength*0.66))+s*25 &&
+            !(g.period===g.periods && g.time<45) && q.ovr>=p.ovr-13 && q.energy>=p.energy-2
+          if (fatigued || rotation) replace(p,q)
+        }
+      }
+    }
+    if (rows.length>first) last[s]=Math.max(0.01,now)
+    for (const p of reserves) if (!g.ps.includes(p)) p.energy=Math.min(100,p.energy+(intermission?32:9))
+  }
+  if (!rows.length) return
+  g.passFrom=g.pattern=g.picker=g.coverage=null
+  g.readAt=g.t
+  g.screen=0
+  g.feedback=null
+  g.green=0
+  if (g.inbound) inboundRead(g.inbound)
+  g.subNumber275=(g.subNumber275||0)+1
+  g.sub275={id:g.subNumber275,elapsed:0,duration:rows.length===1?3.55:2.95*rows.length,why,rows}
+  clearKeys()
+}
+function readSub275(obj) {
+  if (!obj || !Number.isSafeInteger(obj.id) || obj.id<1 || !Number.isFinite(obj.elapsed) ||
+      !Number.isFinite(obj.duration) || obj.duration<1 || obj.duration>31 || obj.elapsed<0 ||
+      obj.elapsed>obj.duration || !Array.isArray(obj.rows) || !obj.rows.length || obj.rows.length>10 ||
+      !['Free throw','Dead ball','Period break','Timeout'].includes(obj.why)) return null
+  for (const row of obj.rows) {
+    if (!Array.isArray(row) || row.length!==4 || !row.every(Number.isSafeInteger)) return null
+    const [s,out,inc,j] = row
+    if ((s!==0 && s!==1) || j<0 || j>=g.rosters[s].length ||
+        !g.rosters[s].some(p=>p.idx===out && !g.ps.includes(p)) ||
+        !g.ps.some(p=>p.s===s && p.idx===inc)) return null
+  }
+  return obj
+}
+function finishSub275(id) {
+  if (!g?.sub275 || id!==g.sub275.id) return
+  g.sub275=null
+  clearKeys()
+  if (g.bench?.prompt) {
+    g.bench.prompt=false
+    g.bench.choice=g.paused=true
+    screenID='bench'
+    backAction=()=>watchBench(false)
+    hideSubs275()
+    const out=g.bench.fouled
+    menu.innerHTML='<div class="ready"><section class="starting"><div class="cap">Road to Greatness &nbsp; / &nbsp; '+period()+' '+clock(g.time)+'</div><div class="heading">'+(out?'Fouled out':'Subbed out')+'</div><p>'+esc(g.ps[g.control].name)+' checks in for you.'+(out?'':' Return at an eligible stoppage around '+clock(g.backAt)+'.')+'</p><div class="row">'+btn('Watch game','watchBench(false)','pri')+btn(out?'Skip to end':'Skip to return','watchBench(true)')+'</div></section></div>'
+  }
+}
+function skipSub275() {
+  if (!g?.sub275 || g.paused) return
+  const id=g.sub275.id
+  if (duel?.central) return courtSend274(duel,{type:'skipSub',id})
+  if (duel?.side) return matchMessage(duel,{type:'skipSub',id})
+  finishSub275(id)
+  hideSubs275()
+}
+
+// Sideline cutaway. Re-use the match's player rig, bench and arena. All poses
+// below are disposable copies so skipping has no effect on the restart.
+let subView275=null
+function hideSubs275() {
+  if (!subView275) return
+  subView275=null
+  if (menu.className==='swap275') {
+    menu.innerHTML=''
+    menu.className=''
+  }
+  if (g) hud.style.display='block'
+}
+function renderSubs275(dt) {
+  const cut=g.sub275
+  if (!cut) return
+  const length=cut.duration/cut.rows.length
+  const row=Math.min(cut.rows.length-1, Math.floor(cut.elapsed/length))
+  const u=clamp(cut.elapsed/length-row,0,1)
+  if (subView275?.id!==cut.id || subView275.row!==row) {
+    const [s,oldID,newID,j]=cut.rows[row]
+    const find=i=>g.rosters[s].find(p=>p.idx===i)
+    const out=find(oldID), inc=find(newID)
+    const floor=g.ps.map(p=>p===inc ? out : p)
+    const sign=s?1:-1
+    const spacing=g.pro?0.63:0.646
+    const seat=Math.min(j,12,Math.floor((g.half-0.92-5.66)/spacing))
+    const x=sign*(5.66+seat*spacing)
+    const actors=[inc,out,...floor.filter(p=>p!==out).slice(0,8)].map((p,i)=>{
+      const a={...p}
+      resetMotion(a)
+      Object.assign(a,{x:i-5,z:4,vx:0,vz:0,cheer:false,ang:0,defense:0,step:a.form.start})
+      return a
+    })
+    const change275={floor,incoming:inc,x,sign,u}
+    const view={...g,ps:actors,change275,attack:s,shot:0,owner:null,tip:null,inbound:null,
+      ft:null,flight:null,loose:false,ball:{x,y:-4,z:-6},call:null,net:[0,0],weave:null,control:0,control2:1}
+    subView275={id:cut.id,row,view}
+    hud.style.display='none'
+    menu.className='swap275'
+    const line=(p,label)=>'<div class="player275"><b>'+label+'</b><em>'+esc(String(displayNumber(p)))+'</em><span>'+esc(p.name)+'</span><small>'+esc(p.pos||'')+'</small></div>'
+    menu.innerHTML='<section role="status" class="strip275"><header>'+logo(g.teams[s],'sm')+'<span>'+esc(DB[g.teams[s]].name)+'</span><i>'+cut.why+'</i></header>'+
+      line(inc,'IN')+line(out,'OUT')+'</section><button class="skip275" onclick="skipSub275()" aria-label="Skip substitution"><kbd>Space</kbd> Skip</button>'
+    if (duel) {
+      duel.keys={}
+      duel.pull=null
+      if (remote274(duel)) sendControls(duel,true)
+    }
+  }
+  const w=subView275.view, c=w.change275
+  c.u=u
+  w.t=g.t
+  const pace=Math.max(1/120,Math.min(dt,0.066))
+  for (let i=0;i<2;i++) {
+    const p=w.ps[i]
+    // Two curved lanes through the sideline, with a staggered release.
+    const t=clamp((u-(i?0:0.045))/.935,0,1)
+    const f=t*t*(3-2*t)
+    const v=6*t*(1-t)/(.935*length)
+    const along=i ? 1-f : f, rate=i ? -v : v
+    const width=i?0.88:2.04, swing=i?-0.49:0.48
+    p.x=c.x-c.sign*(width*along+swing*Math.sin(pi*along))
+    p.z=-8.76+along*(i?4.25:4.12)
+    p.vx=-c.sign*rate*(width+swing*pi*Math.cos(pi*along))
+    p.vz=rate*(i?4.25:4.12)
+    const facing=Math.atan2(-c.sign*(i?-1:1)*(width+swing*pi*Math.cos(pi*along)),(i?-1:1)*4.2)
+    p.ang=facing+(i?angleDelta(0,facing)*easeMotion((t-.86)/.14):0)
+    p.gaze=0.19*c.sign*Math.sin(pi*t)
+    p.bend=0.022*Math.sin(pi*t)
+  }
+  for (const p of w.ps) footwork(p,pace,true)
+  world.render(w,pace)
+}
+
+// A customizable picker can deliver key events to the page. Leave its
+// default action intact, but don't also go back or ready up on that key.
+if (typeof CSS !== 'undefined' && CSS.supports('selector(select:open)')) {
+  document.addEventListener('keydown', (event) => {
+    if (!['Escape', 'Enter', 'NumpadEnter', 'Space'].includes(event.code)) return
+    const field = event.target?.closest?.('select')
+    if (field && (event.code !== 'Escape' || field.matches(':open') || event.target.tagName === 'OPTION'))
+      event.stopPropagation()
+  })
+}
+
 const clock = (n) => {
     n = Math.max(Math.ceil(n), 0)
     return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0')
@@ -14053,7 +14275,7 @@ function hudHint26() {
 
 // Time, target edges and release marks use one continuous scale. Keep
 // broad layup and free-throw targets near the line by easing the rise
-// into them. Normal narrow jumpers retain their exact previous speed.
+// into them. Narrow jumpers follow the faster timingZone clock directly.
 function meterScale273(z, curve) {
   const center = z.aim / z.range, half = (z.arcWidth ?? z.width) / z.range
   const gain = curve ? Math.min(0.883 / center, 0.966 / (center + half)) : 1
@@ -14341,7 +14563,8 @@ function drawScore() {
     const y = safeTop + 19 * m
     rect(W / 2 - 137 * m, safeTop, 274 * m, 38 * m, '#040713f5')
     rect(W / 2 - 137 * m, safeTop, 5 * m, 38 * m, accent(feedback.p.s))
-    text(feedback.label, W / 2 - 58 * m, y, 17 * m, feedback.clean ? '#29ff92' : 'white', 'center', 130 * m)
+    const timingInk = feedback.clean ? '#29ff92' : feedback.label === 'ON TIME' ? '#fff211' : 'white'
+    text(feedback.label, W / 2 - 58 * m, y, 17 * m, timingInk, 'center', 130 * m)
     text(feedback.coverage, W / 2 + 73 * m, y, 16 * m, '#c3cde2', 'center', 116 * m)
     safeTop += 43 * m
   }
@@ -14557,7 +14780,9 @@ function frame(t) {
     ambience()
   }
   if (!g || g.paused) return
+  if (!g.sub275 && subView275) hideSubs275()
   if (remote274(duel)) {
+    if (g.sub275) return renderSubs275(dt)
     guestFrame(duel, dt)
     return
   }
@@ -14584,6 +14809,8 @@ function frame(t) {
   if (!g || g.paused) return
   if (duel) publishGame(duel)
   if (!paint) return
+  if (g.sub275) return renderSubs275(dt)
+  if (subView275) hideSubs275()
   courtAudioTick()
   world.render(g, dt)
   if (!duel) recordReplay26()
@@ -14635,6 +14862,10 @@ function pollPad() {
         if (down) replayButton26(j)
         continue
       }
+      if (g?.sub275) {
+        if (down && (j === 0 || j === 9)) skipSub275()
+        continue
+      }
       if (g?.opening) {
         if (down && (j === 0 || j === 9)) skipOpening270()
         continue
@@ -14665,6 +14896,13 @@ function pollPad() {
   })
 }
 addEventListener('keydown', (e) => {
+  if (g?.sub275 && !g.paused) {
+    if (['Enter','Space','Escape'].includes(e.code)) {
+      e.preventDefault()
+      if (!e.repeat) skipSub275()
+    }
+    return
+  }
   if (g?.opening) {
     if (['Enter','Space','Escape'].includes(e.code)) {
       e.preventDefault()
@@ -14740,6 +14978,11 @@ function resume() {
   lastTime = performance.now()
   lag = 0
   clearKeys()
+  if (g.timeout275) {
+    g.timeout275=false
+    rotateTired('Timeout')
+    if (g.sub275) inbound(g.attack,'Timeout',false,{x:g.ball.x,z:g.ball.z},true)
+  }
 }
 function boxScore() {
   return (
@@ -14784,28 +15027,9 @@ function boxScore() {
     '</div>'
   )
 }
-function sub(incoming, outgoing) {
-  let p = g.ps[outgoing],
-    q = g.rosters[p.s][incoming]
-  if (!q || g.ps.includes(q) || g.flight || g.check || g.inbound || g.ft || p.custom) return
-  if (g.staff274) {
-    if (q.foul >= (g.pro ? 6 : 5) || g.dead > 0 || g.tip) return
-    g.pattern = g.picker = g.coverage = null
-    g.readAt = g.t
-    if (p.idx === g.staff274.focus) g.staff274.focus = -1
-  }
-  for (let k of ['x', 'z', 'ang', 'slot']) q[k] = p[k]
-  resetMotion(q)
-  q.vx = q.vz = q.jump = 0
-  g.ps[outgoing] = q
-  if (g.owner === p) g.owner = q
-  g.passFrom = null
-  g.screen = 0
-  g.meter = false
-  pauseMenu()
-}
+function sub(incoming, outgoing) { requestSub275(incoming,outgoing) }
 function pauseMenu(title = 'Game paused') {
-  if (!g || g.ended || duel) return
+  if (!g || g.ended || g.sub275 || duel) return
   recordReplay26(true)
   g.paused = true
   ambience()
@@ -14818,7 +15042,7 @@ function pauseMenu(title = 'Game paused') {
   clearKeys()
   let bench = g.rosters[0]
     .map((p, i) => [i, p])
-    .filter(([i, p]) => !g.ps.includes(p) && (!g.staff274 || p.foul < (g.pro ? 6 : 5)))
+    .filter(([i, p]) => !g.ps.includes(p) && p.foul < (g.pro ? 6 : 5))
     .map(([i, p]) => [i, p.name + ' · ' + Math.round(p.energy) + '%'])
   shell(
     title,
@@ -14831,8 +15055,8 @@ ${
     ? '<div class="grid"><div class="panel"><div class="cap">Game plan</div><div class="grid">' +
       tactics('g') +
       '</div></div><div class="panel"><div class="cap">Substitutions</div>' +
-      (g.flight || g.ft || g.inbound || g.check || g.tip || g.bench || (g.staff274 && g.dead > 0)
-        ? '<p>Wait until the ball is back in a player’s hands.</p>'
+      queueInfo275(0) + (g.lock || g.bt || g.pr
+        ? (g.lock ? '<p>Your coach handles rotations.</p>' : '<p>Fixed lineup</p>')
         : bench.length
           ? '<div class="grid">' +
             field(
@@ -14845,18 +15069,18 @@ ${
             ) +
             field('Bench', 'in', bench, bench[0][0]) +
             '</div>' +
-            btn('Swap players', "sub(+$('in').value,+$('out').value)", 'small')
+            btn(g.requests275?.[0] ? 'Update sub' : 'Queue sub', "sub(+$('in').value,+$('out').value)", 'small')
           : '<p>All players are on court.</p>') +
       '</div></div>'
     : ''
-}${g.local && !g.flight && !g.ft && !g.inbound && !g.check && !g.tip ? bench2() : ''}${boxScore()}`,
+}${g.local && !g.bt && !duel ? bench2() : ''}${boxScore()}`,
     resume,
   )
 }
 function bench2() {
   let bench = g.rosters[1]
     .map((p, i) => [i, p])
-    .filter(([i, p]) => !g.ps.includes(p))
+    .filter(([i, p]) => !g.ps.includes(p) && p.foul < (g.pro ? 6 : 5))
     .map(([i, p]) => [i, p.name + ' · ' + Math.round(p.energy) + '%'])
   if (!bench.length) return ''
   return (
@@ -14868,7 +15092,7 @@ function bench2() {
       g.n,
     ) +
     field('P2 bench', 'in2', bench, bench[0][0]) +
-    btn('P2 substitution', "sub(+$('in2').value,+$('out2').value)") +
+    queueInfo275(1) + btn('Queue P2 sub', "sub(+$('in2').value,+$('out2').value)") +
     '</div>'
   )
 }
@@ -14895,6 +15119,7 @@ function useTimeout(s = 0) {
     !(g.timeouts[s] > 0)
   )
     return
+  g.timeout275 = !!(g.owner && !g.inbound && !g.ft && !g.flight && !g.tip && !g.after && !g.check && !g.call && !g.dead)
   g.timeouts[s]--
   for (const p of on(s)) p.energy = Math.min(100, p.energy + 27)
   pauseMenu('Timeout · ' + scoreTag26(g.teams[s]))
@@ -14918,7 +15143,7 @@ function finish() {
     record(
       a,
       b,
-      g.ps.find((p) => p.custom),
+      g.rosters[0].find((p) => p.custom),
       g.rosters[0],
     )
   finalBox26()
@@ -15104,6 +15329,7 @@ function makeWorld() {}
         step(1/90)
       }
     },
+    skip:id=>finishSub275(id),
     packet:()=>courtPacket(g,true),
     ack:s=>inputs[s].last,
     result:()=>duel.finalPacket,
@@ -15279,6 +15505,8 @@ function attach274(server, verify=membership, warmup=6400) {
           }
         } else if(m.type==='skipIntro' && !r.ranked && r.start && !r.begun) {
           r.start=t
+        } else if(m.type==='skipSub' && r.begun && !r.ended && r.until<=t) {
+          r.sim.skip(m.id)
         } else if(m.type==='input' && r.begun && !r.ended && r.until<=t) {
           r.sim.input(side,m)
         }
@@ -15289,7 +15517,7 @@ function attach274(server, verify=membership, warmup=6400) {
 }
 if(require.main===module) {
   const transport=attach274(app)
-  app.listen(port,'0.0.0.0',()=>console.log('The League 2.7.4 listening on port '+port))
+  app.listen(port,'0.0.0.0',()=>console.log('The League 2.7.5 listening on port '+port))
   process.on('SIGTERM',()=>{
     for(const c of transport.wss.clients) c.terminate()
     app.close()

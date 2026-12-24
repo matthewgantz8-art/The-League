@@ -6,7 +6,7 @@ const path = require('node:path')
 const zlib = require('node:zlib')
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8")
 const marker = "const courtHosted274 = false"
-if (!html.includes(marker)) throw Error("Install the matching 2.7.9 index.html")
+if (!html.includes(marker)) throw Error("Install the matching 2.8.1 index.html")
 const raw = Buffer.from(html.replace(marker, "const courtHosted274 = true"))
 const gz = zlib.gzipSync(raw, { level: 4 })
 const port = Number(process.env.PORT || 8080)
@@ -1000,7 +1000,7 @@ function searchLeague(term) {
 let drill = 0,
   practiceAthlete = 0
 // Ranked uses one clock across all leagues. Keep college court and shot clock rules.
-const rankedQuarterSeconds = 4 * 60
+const rankedQuarterSeconds = 3 * 60
 const usesHalves = () => !duel?.ranked && mode !== 'Practice' && mode !== 'Blacktop' && match.every(isCollege)
 function gamePeriodSeconds() {
   if (duel?.ranked) return rankedQuarterSeconds
@@ -1043,7 +1043,7 @@ function quickTeams() {
 function quickSummary() {
   if (mode === 'Practice') return practiceDrills[drill] + ' · ' + esc(squad(match[0])[practiceAthlete]?.name)
   if (mode === 'Blacktop' && streetEvent276) return rackSummary276(streetEvent276)
-  if (mode === 'Blacktop') return count + 'v' + count + (count === 1 ? ' · Half court' : ' · Full court')
+  if (mode === 'Blacktop') return count + 'v' + count + (count === 1 ? ' · Half court · 1s and 2s' : ' · Full court')
   return '5v5 · ' + clock(gamePeriodSeconds()) + (usesHalves() ? ' halves' : ' quarters')
 }
 function setup() {
@@ -1462,7 +1462,10 @@ function buildRotation(i) {
   const t = DB[i],
     hs = isHS(i),
     pro = proTeam(i)
+  // Keep the original source index for saved rotations and online orders.
+  // Retired slots are never eligible to start, play, or enter the bench.
   const a = t.players.map((p, j) => {
+    if (p.inactive281) return null
     const role = p.pos || '',
       guard = /^(PG|SG|G)/.test(role) || (!role && p.inch && p.inch < (hs ? 73 : 77)),
       post = /^(PF|C)/.test(role) || p.inch >= (hs ? 78 : 82),
@@ -1512,10 +1515,9 @@ function buildRotation(i) {
       glass: rating(base + (post ? 6 : guard ? -9 : -2) + (reb == null ? 0 : clamp(reb * 3 - 11, -10, 22))),
       handleRating: rating(0.52 * passRate + 0.26 * speed + 0.22 * finish + (guard ? 5 : post ? -9 : 0)),
     }
-    if (+i === 9 && !p.custom) o.skin = 2
     o.ovr = overall(o)
     return o
-  })
+  }).filter(Boolean)
   a.sort(
     (a, b) =>
       (a.order ?? 99) - (b.order ?? 99) ||
@@ -1535,6 +1537,15 @@ function buildRotation(i) {
       p.speed = speed
       p.ovr = overall(p)
     }
+    // A published rotation can retain its existing grades after a role correction.
+    // Keep the role speed cap and recompute the weighted card from playable skills.
+    if (Number.isFinite(p.rosterGoal280)) {
+      for (let n=0; n<12 && p.ovr!==p.rosterGoal280; n++) {
+        const delta=p.rosterGoal280-p.ovr
+        for (const k of attrs) if (k!=='speed') p[k]=rating(p[k]+delta)
+        p.ovr=overall(p)
+      }
+    }
   }
   const role = (p) =>
     /PG/.test(p.pos || '')
@@ -1547,7 +1558,7 @@ function buildRotation(i) {
 function palettePicker(p, team) {
   const choices = toneOrder279.map((i, k) => [i, 'Tone ' + (k + 1)])
   const fallback = defaultTone279(p.idx, team)
-  if (p.skin == null || (DB[team]?.players[p.idx]?.skin == null && +team !== 9)) choices.unshift(['', 'Auto'])
+  if (p.skin == null || (DB[team]?.players[p.idx]?.skin == null)) choices.unshift(['', 'Auto'])
   return `<span class="toneChoice"><i aria-hidden="true" style="background:${avatarTone(p, team)}"></i><select id="e${p.idx}skin" aria-label="${esc(p.name)} appearance" onchange="this.previousElementSibling.style.background=this.value===''?'${fallback}':athleteTones[this.value]">${opt(choices, p.skin ?? '')}</select></span>`
 }
 function editor(i) {
@@ -2315,13 +2326,15 @@ const arenaAudio = (() => {
     strip: [0.178, 0.435, 0.095, 3, 0.082],
     block: [0.255, 0.536, 0.1, 3, 0.077],
     whistle: [0.478, 0.123, 0.255, 3, 0.024],
-    buzz: [1.14, 0.185, 1.06, 1, 0.006],
+    buzz: [1.14, 0.213, 1.06, 1, 0],
     crowd: [2.36, 0.247, 0.81, 3, 0.038],
     bed: [4.05, 0.084, 0, 2, 0.037],
     click: [0.066, 0.117, 0.044, 2, 0.028],
     skid: [0.286, 0.234, 0.152, 5, 0.064],
     grit: [0.199, 0.167, 0.121, 4, 0.084],
     net: [0.32, 0.29, 0.12, 3, 0.054],
+    shotHorn: [0.585, 0.2, 0.56, 1, 0],
+    clockTick: [0.13, 0.235, 0.34, 1, 0],
   }
   const replicable = new Set([
     'tip',
@@ -2337,6 +2350,8 @@ const arenaAudio = (() => {
     'whistle',
     'crowd',
     'buzz',
+    'shotHorn',
+    'clockTick',
   ])
   const random = rand(0x420acb)
   const bounded = (v, lo, hi) => max(lo, min(v, hi))
@@ -2515,9 +2530,9 @@ const arenaAudio = (() => {
       // pitch and pressure without consuming any simulation randomness.
       const heavy = kind === 'skid'
       const span = heavy ? 0.132 + r() * 0.069 : 0.048 + r() * 0.048
-      const body = 755 + 430 * r()
-      grain(0.001, 0.088, 727, 961, 0.18, 0.004, 0.22)
-      grain(0.004, span * 1.19, 3030, 3270, 0.14, 0.008, 0.42)
+      const body = 862 + 514 * r()
+      grain(0.001, 0.088, 727, 961, 0.123, 0.004, 0.22)
+      grain(0.004, span * 1.19, 3030, 3270, 0.113, 0.008, 0.42)
       if (kind === 'grit') {
         // Rough pavement scrapes and crunches rather than sustaining a note.
         grain(0.001, 0.177, 487, 681, 0.28, 0.014, 0.26)
@@ -2536,13 +2551,15 @@ const arenaAudio = (() => {
           const first = Math.round(rate * at)
           const base = body * (k ? 1.05 + 0.23 * r() : 1) * (heavy ? 0.975 : 1.16)
           const amount = k ? 0.53 + 0.39 * r() : 1
-          const load = 0.19 + 0.19 * r(),
-            release = 0.11 + 0.28 * r()
+          const load = 0.086 + 0.157 * r(),
+            release = 0.06 + 0.21 * r()
           const resonance = 1.46 + r() * 0.35
           const bend = 0.22 + r() * 0.42
-          const noise = 0.013 + r() * 0.024
+          const noise = 0.006 + r() * 0.018
+          const flex = 39 + r()*110
           let phase = 0,
             toe = 0,
+            tread = 0,
             wander = 0,
             chatter = 0,
             pressure = 0,
@@ -2551,29 +2568,35 @@ const arenaAudio = (() => {
           for (let j = 0; j < length; j++) {
             const u = j / length
             if (j >= next) {
-              level = 0.53 + r() * 0.48
-              next = j + Math.floor(29 + 163 * r())
+              level = r() < .19 ? .14 : 0.59 + r() * 0.41
+              next = j + Math.floor(38 + 173 * r())
             }
             pressure += (level - pressure) * 0.058
             // Short irregular grip / slip cycles and two vibrating patches.
             // Pitch rises under compression, falls as the foot peels off.
             wander = wander * 0.972 + noise * (r() - 0.5)
-            const hz =
-              base * (1 + load * min(1, u / bend) - release * max(0, (u - bend) / (1 - bend)) + wander)
+            const hz = base * (1 + load * min(1, u / bend) -
+              release * max(0, (u - bend) / (1 - bend)) + .065*(pressure-.6) + wander)
             phase += (TAU / rate) * hz
             toe += (TAU / rate) * hz * (resonance + 0.058 * chatter)
+            tread += (TAU/rate) * flex * (.6 + .56*pressure + .16*u)
             chatter = 0.932 * chatter + 0.305 * (r() - 0.5)
-            const env = min(1, j / (rate * 0.003), (length - j) / (rate * 0.009)) * amount * pressure
+            const env = min(1, j / (rate * 0.003), (length - j) / (rate * 0.009)) *
+              amount * pressure * (.86+.14*sin(tread))
             const rubber =
-              sin(phase + 0.23 * sin(toe)) + 0.38 * sin(2 * phase + 0.38) + 0.18 * sin(3 * phase - 0.61)
-            s[first + j] += env * (0.448 * rubber + 0.237 * sin(toe) + 0.109 * sin(2 * toe) + 0.22 * chatter)
+              sin(phase + 0.27*sin(toe)) + 0.47*sin(2*phase+.38) + 0.23*sin(3*phase-.61)
+            s[first + j] += env * (.561*rubber + .162*sin(toe) + .087*sin(2*toe) + .185*chatter)
           }
-          grain(at, duration, base * 1.31, 355, 0.23, 0.002, 0.61)
-          grain(at, duration, base * 2.36, 1180, 0.151, 0.004, 0.38)
+          grain(at, duration, base * 1.19, 312, 0.146, 0.002, 0.61)
+          grain(at, duration, base * 2.12, 1160, 0.116, 0.004, 0.38)
           grain(at + duration - 0.003, 0.026, 2365, 1840, 0.14, 0.002, 0.28)
           ring(at + duration, body * 1.49, 0.007, 0.063)
         }
-        grain(span * 0.65, 0.066, 1620, 1170, 0.134, 0.007, 0.24)
+        // Low heel contact and a short, diffuse rubber peel anchor the
+        // pitched squeak to the floor. Asphalt has its own scratch above.
+        thump(.001, 107, 55, .027, heavy ? .159 : .095)
+        grain(span*.65, .066, 1620, 1170, .101, .007, .24)
+        grain(span*.93, .061, 4070, 3160, .082, .002, .26)
       }
     } else if (kind === 'whistle') {
       const a = 2.93e3 * vary,
@@ -2592,22 +2615,43 @@ const arenaAudio = (() => {
       }
       grain(0, len * 1.1, 4760, 3750, 0.162, 0.018, 0.52)
       grain(len - 0.04, 0.117, 2390, 2010, 0.094, 0.017)
-    } else if (kind === 'buzz') {
-      const waves = [1, 0.75, 0.96, 0.48, 0.51, 0.62, 0.26, 0.17, 0.26, 0.38, 0.18, 0.115, 0.12, 0.1]
+    } else if (kind === 'clockTick') {
+      // A tight wood tap carries the attack. The short, high resonances
+      // stay distinct over crowd noise without ringing over the next beat.
+      thump(0, 590, 170, .012, .39)
+      ring(.001, 1320, .022, .51)
+      ring(.002, 1978, .014, .29)
+      ring(.003, 2635, .011, .125)
+      grain(0, .031, 3260, 2100, .16, .0004, .205)
+    } else if (kind === 'buzz' || kind === 'shotHorn') {
+      // Two horns on slightly different fundamentals, with a short
+      // mechanical attack. The possession horn is shorter and higher.
+      const short = kind === 'shotHorn'
+      const hz = short ? 352 : 166, second = short ? 429 : 243
+      const cut = short ? .447 : .965, rise = short ? .012 : .027
+      const waves = short ? [1,.88,.67,.42,.19,.26,.11,.095] :
+        [.93,.86,.94,.43,.58,.46,.19,.24,.19,.22,.16,.092,.07]
       const pulse = new Float32Array(2048)
-      for (let j = 0; j < 2048; j++) {
-        const angle = (TAU * j) / 2048
-        for (let a = 1; a <= waves.length; a++) pulse[j] += waves[a - 1] * sin(a * angle + 0.39 * a * a)
+      for (let a = 1; a <= waves.length; a++) {
+        const omega = TAU*a/2048
+        for (let j = 0; j < 2048; j++) pulse[j] += waves[a-1] * sin(j*omega+.39*a*a)
       }
+      yield
+      let phase = 0, phaseB = 0
       for (let j = 0; j < n; j++) {
-        const t = j / rate,
-          env = min(1, t / 0.029, max(0, (1.07 - t) / 0.076))
-        const phase = TAU * 157 * t + 0.16 * sin(TAU * 2.6 * t)
-        const x = pulse[((phase * 2048) / TAU) & 2047]
-        s[j] = env * (x * (0.76 + 0.09 * sin(t * 114)) + 0.76 * sin(phase * 1.53) + 0.49 * sin(phase * 3.065))
+        const t = j / rate, off = max(0, t-cut)
+        const env = min(1,t/rise) * exp(-off*39)
+        const speed = 1 - .068*exp(-t*143) - .046*min(1,off*19)
+        phase += 2048*hz/rate*(speed+.0026*sin(27.7*t))
+        phaseB += 2048*second/rate*(speed+.0016*sin(34.4*t))
+        const reed = pulse[phase & 2047] + .58 * pulse[phaseB & 2047]
+        s[j] = env * (.92+.064*sin(t*116.5)) * reed / (1+.135*abs(reed))
+        if ((j & 8191) === 8191) yield
       }
-      grain(0.014, 0.96, 1460, 930, 0.33, 0.014, 0.68)
-      ring(1.01, 487, 0.036, 0.16)
+      grain(.004,.065,1600,1200,.22,.002)
+      grain(.01,cut,short?2210:1440,910,.135,.018,.52)
+      ring(cut,2*second,.033,.21)
+      ring(cut,3*hz,.021,.18)
     } else if (kind === 'click') {
       ring(0, 320, 0.008, 0.45)
       ring(0, 927, 0.006, 0.29)
@@ -2755,6 +2799,8 @@ const arenaAudio = (() => {
       'catch',
       'rim',
       'buzz',
+      'shotHorn',
+      'clockTick',
       'whistle',
       'swish',
       'net',
@@ -3018,6 +3064,7 @@ const arenaAudio = (() => {
   }
   function play(kind, strength, pos) {
     const slip = kind === 'shoe' || kind === 'skid' || kind === 'grit'
+    const clockSound = kind === 'clockTick' || kind === 'shotHorn' || kind === 'buzz'
     if (slip && g?.bt) kind = 'grit'
     const gate = slip ? 'shoe' : kind
     if (!Object.hasOwn(clips, kind) || kind === 'bed' || !cfg.sound || document.hidden || g?.bench?.fast)
@@ -3035,10 +3082,17 @@ const arenaAudio = (() => {
         spec = clips[kind]
       if (
         now < (nextPlay[gate] ?? -1) ||
-        voices.size >= 21 ||
+        (!clockSound && voices.size >= 21) ||
         ((slip || kind === 'step') && voices.size >= 11)
       )
         return
+      // Protect the last-second cue if the mixer is full. The oldest
+      // transient has the shortest remaining tail.
+      if (voices.size >= 21) {
+        const oldest = voices.values().next().value
+        oldest.src.stop()
+        disposeVoice(oldest)
+      }
       nextPlay[gate] = now + spec[2]
       let volume = bounded(strength, 0.06, 1.38)
       if (kind === 'crowd') {
@@ -3051,7 +3105,8 @@ const arenaAudio = (() => {
       }
       let pan = 0,
         pitch = 1
-      if (pos && g?.ball && kind !== 'click' && kind !== 'buzz') {
+      if (kind === 'clockTick') pitch = volume >= 1 ? 1.12246 : 1
+      if (pos && g?.ball && kind !== 'click' && !clockSound) {
         const yaw = g.viewYaw || 0
         const x = pos.x - 0.59 * g.ball.x,
           z = pos.z - 0.59 * g.ball.z
@@ -3113,6 +3168,8 @@ const arenaAudio = (() => {
       )
         continue
       d.lastCue = id
+      if (k === 'buzz' && m.time <= 0) g.hornPeriod280 = m.period
+      if (k === 'clockTick' && (g.paused || g.replay || g.ended || g.dead > 0)) continue
       play(k, amp, { x, z })
     }
   }
@@ -3229,6 +3286,38 @@ function ambience() {
 }
 function sound(kind, strength = 1, position = g?.ball) {
   arenaAudio.emit(kind, strength, position)
+}
+// Only the authoritative simulation schedules beats, even when its own
+// sound is muted. The visitor hears the same cue ID exactly once.
+function periodHorn280() {
+  if (g.hornPeriod280 === g.period) return
+  g.hornPeriod280 = g.period
+  sound('buzz')
+}
+function clockAlerts280(oldTime, oldShot) {
+  if (!g.started || g.paused || g.replay || g.ended || g.opening || g.bench?.fast ||
+      g.pr || g.arc276 || g.dead > 0 || g.tip || g.ft || g.inbound || g.check) return
+  // Horn at zero even when the shot is still in the air. Resolve the
+  // basket on its normal flight, then advance the period as usual.
+  if (!g.bt && g.time <= 0) {
+    if (oldTime > 0) periodHorn280()
+    return
+  }
+  const shotActive = g.flight?.type !== 'Tip'
+  if (shotActive && oldShot > 0 && g.shot <= 0) {
+    sound('shotHorn')
+    return
+  }
+  // Only the earlier deadline drives the rhythm when both are in red.
+  const useShot = shotActive && g.shot > 0 && (g.bt || g.shot < g.time)
+  if (!useShot && g.bt) return
+  const now = useShot ? g.shot : g.time
+  const before = useShot ? oldShot : oldTime
+  if (!lastEight280(now) || now >= before || now <= 0) return
+  const beat = Math.ceil(now - 1e-7)
+  if (beat < 1 || before < beat - 1e-7 || g.t - (g.beatAt280 ?? -1) < .45) return
+  g.beatAt280 = g.t
+  sound('clockTick', beat <= 3 ? 1.05 : .86)
 }
 function remoteAudio(m, d) {
   arenaAudio.remote(m, d)
@@ -5107,7 +5196,7 @@ function courtHeight26(p, team) {
     DB.forEach((t, i) => {
       if (groupFor(i) !== league) return
       for (const a of t.players) {
-        if (!Number.isFinite(a.inch) || a.inch <= 0) continue
+        if (a.inactive281 || !Number.isFinite(a.inch) || a.inch <= 0) continue
         const key = heightRole26(a.pos)
         add('*', a.inch)
         if (key) add(key, a.inch)
@@ -5343,6 +5432,8 @@ function reset(s, start = false) {
 }
 function own(p, fresh = false) {
   let changed = g.attack !== p.s || fresh
+  // Only carry a runner's stride through a completed lead pass.
+  p.runOn280 = !fresh && g.flight?.q === p && g.flight.runOn ? .145 : 0
   p.shotImpact = p.tipGrip = p.dribbleStart = null
   p.pushTime = p.cutLoad = p.steerX = p.steerZ = 0
   g.owner = p
@@ -5852,7 +5943,7 @@ function dribbleMove(p, code) {
     p.moveTime + 0.049,
     clamp(1.22 - (controlSkill(p) + p.speed) * 0.0044 - 0.057 * quick, 0.36, 0.83),
   )
-  p.energy = motionMath.max(1, p.energy - 3 * (cfg.fatigue ?? 1))
+  p.energy = motionMath.max(1, p.energy - 2.25 * (cfg.fatigue ?? 1))
   p.spin = code === 'KeyU' ? p.move : 0
 }
 function attemptReach(p, o) {
@@ -5867,7 +5958,7 @@ function attemptReach(p, o) {
   p.cd = clamp(1.48 - ((p.steal ?? p.def) - 60) * 0.007, 1.18, 1.56)
   p.reach = 0.347
   p.lunge = 0.48
-  p.energy = motionMath.max(2, p.energy - 4 * (cfg.fatigue ?? 1))
+  p.energy = motionMath.max(2, p.energy - 3.1 * (cfg.fatigue ?? 1))
   // Commit the defender first. Resolve on extension only if the ball is still exposed.
   p.pendingReach = 0.105 + (91 - (p.steal ?? p.def)) * 0.00118
   p.swipeLive = true
@@ -6013,8 +6104,9 @@ function passReceiver275(p, kind) {
       if (grade > best) { pick = q; best = grade }
       continue
     }
-    const duration = passDuration270(p,kind,d)
-    const catchAt = leadPass275(q,duration)
+    const run = outlet280(p,q,kind)
+    const duration = run?.eta ?? passDuration270(p,kind,d)
+    const catchAt = run ?? leadPass275(q,duration)
     const dx = catchAt.x-p.x, dz = catchAt.z-p.z
     const length2 = motionMath.max(0.01,dx*dx+dz*dz)
     let gap = 4, risk = 0
@@ -6064,6 +6156,33 @@ function leadPass275(q,duration) {
     z: clamp(q.z+q.vz*lead,-7.03,7.03),
   }
 }
+// Meet a runner downcourt instead of aiming where he started. The estimate
+// includes gathering the ball and the extra flight time caused by the lead.
+// Compute once at release, never steer the ball after it leaves the hands.
+function outlet280(p,q,kind,origin=p,windup=.13) {
+  const forward = dir(p.s)
+  if (g.inbound || g.halfcourt || kind==='Alley-oop' || (q.x-p.x)*forward < 1.4 ||
+      q.vx*forward < 2.35 || g.rim-p.x*forward < 8.5 || g.rim-q.x*forward < 3) return null
+  const speed = norm2(q.vx,q.vz), ux=q.vx/speed, uz=q.vz/speed
+  const scale = q.runFactor * (g.pro ? 1.155 : g.col ? 1.104 : 1) * (.78+.0022*q.energy)
+  const pace = motionMath.min(speed,6.1*scale)
+  const room = (g.rim-.83-forward*q.x)/motionMath.abs(ux)
+  // Put the pass on the outside hand, on the side nearest the passer.
+  const side = motionMath.sign((origin.x-q.x)*uz-(origin.z-q.z)*ux) || q.hand || 1
+  const sx=uz*side*.22, sz=-ux*side*.22
+  let eta=windup+passDuration270(p,kind,dist(origin,q)), x,z,travel
+  for (let i=0; i<8; i++) {
+    travel=motionMath.min(eta*pace,room)
+    x=q.x+ux*travel+sx
+    // A wide wing runs down the sideline, not through it. Leave space
+    // for the next plant without braking his downcourt velocity.
+    z=clamp(q.z+uz*travel,-6.84,6.84)+sz
+    const next=windup+passDuration270(p,kind,norm2(x-origin.x,z-origin.z))
+    if (motionMath.abs(next-eta)<.002) break
+    eta=next
+  }
+  return {x,z,eta,scale,tx:x-sx,tz:z-sz,vx:ux*travel/eta,vz:(z-sz-q.z)/eta}
+}
 function pass(p, q, kind) {
   if (!q || p === q || g.flight || g.ft || g.meter) return
   let d = dist(p, q),
@@ -6086,9 +6205,16 @@ function pass(p, q, kind) {
     z: p.z + p.vz * windup * 0.74 + motionMath.cos(p.passAngle) * 0.34,
     y: startHeight + p.jump,
   }
+  const runOn=outlet280(p,q,kind,start,windup)
+  if (runOn) {
+    end.x=runOn.x
+    end.z=runOn.z
+    p.passAngle=motionMath.atan2(end.x-p.x,end.z-p.z)
+  }
   p.passing += windup
   g.flight = {
     kind: 'pass',
+    runOn,
     b: end,
     p,
     lastTouch: p,
@@ -6129,7 +6255,8 @@ function pressure(p) {
 function announceCall270(title, player, nextSide, next) {
   const span = 4 * (cfg.pace || 1)
   const who = player.name ? '#' + displayNumber(player) + ' ' + player.name : 'Team'
-  g.call = { title, side: player.s, who, nextSide, next, span }
+  g.callSeq280 = (g.callSeq280 || 0) + 1
+  g.call = { title, side: player.s, who, nextSide, next, span, notice280: -g.callSeq280 }
   g.dead = span
   g.info = title
   g.show = 0
@@ -6704,7 +6831,9 @@ function shoot(p, timing, released = false) {
   // but it cannot award a green for an unverified guest release.
   const clean = !!timed && synced && exact && made && gap > 1.09 && pressureAtRelease < .53 && d < col3() + clamp(1.12 + 0.021 * (p.shoot - 76), 0.55, 1.55)
 
-  let value = ft ? 1 : three ? 3 : 2
+  // The rack contest owns its money balls and bonus points separately.
+  const singles = g.halfcourt && !g.arc276
+  const value = ft ? 1 : (three ? 3 : 2) - (singles ? 1 : 0)
   // Grade at the input edge. When a button is tapped early the athlete
   // must still bring the live ball from the dribble to the release point.
   const jumper = type==='Jumper'||type==='Fadeaway'||type==='Three-pointer'
@@ -6756,7 +6885,7 @@ function shoot(p, timing, released = false) {
   } else if (fouledBy) whistleFoul(fouledBy, value)
   else
     flash(
-      type +
+      (singles && type==='Three-pointer' ? 'Two-pointer' : type) +
         (human ? '  /  ' + (clean ? 'Perfect' : quality > 0.79 ? 'Good' : delta < 0 ? 'Early' : 'Late') : ''),
       1.1,
     )
@@ -6958,7 +7087,7 @@ function resolve(f) {
     if (ft) p.ftm++
     else {
       p.fgm++
-      if (value === 3) p.threes++
+      if (value === (g.halfcourt && !g.arc276 ? 2 : 3)) p.threes++
       if (g.passFrom && g.passFrom !== p && g.passFrom.s === p.s && g.t - g.passTime < 4.1) g.passFrom.ast++
     }
     if (f.type === 'Dunk') sound('dunk', 1, p)
@@ -7006,6 +7135,7 @@ function resolve(f) {
       return
     }
     g.ft = null
+    if (made && !g.pr) g.lastMadeFT280=true
   }
   if (g.arc276) return rackScored276(f)
   if (g.pr) {
@@ -7664,10 +7794,11 @@ function readPass(o, goal) {
     best = -Infinity
   for (const q of on(o.s)) {
     if (q === o) continue
-    const duration = passDuration270(o, 'Chest pass', dist(o, q)),
-      lead = motionMath.min(0.22, duration * 0.46),
-      dx = q.x + q.vx * lead - o.x,
-      dz = q.z + q.vz * lead - o.z,
+    const run = outlet280(o,q,'Chest pass'),
+      duration = run?.eta ?? passDuration270(o, 'Chest pass', dist(o, q)),
+      catchAt = run ?? leadPass275(q,duration),
+      dx = catchAt.x - o.x,
+      dz = catchAt.z - o.z,
       len = motionMath.max(0.01, dx * dx + dz * dz)
     let gap = 9,
       lane = 9,
@@ -7691,7 +7822,7 @@ function readPass(o, goal) {
       if (later < 0.45 && (v > 0.71 || (v < 0.2 && now < 0.38) || p.jump > 0.14)) crowded = true
     }
     if (crowded || gap < 0.73 || (lane < 0.38 && len < 17)) continue
-    let range = dist(q, goal),
+    let range = dist(run || q, goal),
       roller = !g.pattern?.outlet &&
         (q === g.pattern?.cutter || (q === g.pattern?.screener && g.pattern.roll))
     let grade =
@@ -7733,6 +7864,14 @@ function cpuPlan(p, dt) {
   if (g.ft || g.inbound) return [x, z, 0]
   if (follow) {
     const a = g.flight
+    if (a.runOn) {
+      // Aim beyond the rendezvous. Correct only accumulated position error,
+      // keeping the final stride intact and leaving screens and contact live.
+      const r=a.runOn, left=motionMath.max(0,a.dur-a.time), gain=1/motionMath.max(.18,left)
+      const dx=r.vx+(r.tx-p.x-r.vx*left)*gain
+      const dz=r.vz+(r.tz-p.z-r.vz*left)*gain
+      return [p.x+dx,p.z+dz,motionMath.min(6.3,norm2(dx,dz)/r.scale)]
+    }
     if (a.style === 'Alley-oop' && a.dur - a.time < 0.235 && p.jt <= 0) jump(p, 0.71, 0.027)
     return [a.b.x, a.b.z, 4.6]
   }
@@ -8021,6 +8160,7 @@ function cpuPlan(p, dt) {
   return [x, z, v]
 }
 function endPeriod() {
+  periodHorn280()
   if (g.period >= g.periods && g.score[0] !== g.score[1]) {
     finish()
     return
@@ -8040,7 +8180,6 @@ function endPeriod() {
   careerShift()
   g.dead = 1.25
   flash(g.period > g.periods ? 'Overtime' : (g.periods === 2 ? 'Half ' : 'Quarter ') + g.period)
-  sound('buzz')
 }
 // A made first free throw or an and-one still has to exit the net.
 // Use the existing dead-ball interval so the next attempt isn't delayed.
@@ -8172,23 +8311,30 @@ function step(dt, meterTick278) {
           reset(0, true)
         } else if (g.bt && motionMath.max(...g.score) >= 21) finish()
         else if (!g.bt && g.time <= 0) endPeriod()
-        else inbound(1 - g.attack, 'Baseline throw-in', true)
+        else {
+          inbound(1 - g.attack, 'Baseline throw-in', true)
+          // A final made free throw gives the shooter a legal exit. An
+          // ordinary make and a live miss never trigger queued changes.
+          if (g.lastMadeFT280) rotateTired('Free throw')
+        }
+        g.lastMadeFT280=false
       }
     }
     if (!shootaround) return
   }
   if (g.arc276) rackAuto276(dt)
   if (!g.arc276 && !g.pr && !g.ft && !g.flight?.inbound && !g.flight?.fouledBy) {
+    const oldTime = g.time, oldShot = g.shot
     g.time -= g.bt ? 0 : dt
     g.elapsed += dt
     if (g.flight?.type !== 'Tip') g.shot -= dt
+    clockAlerts280(oldTime, oldShot)
     if (g.time <= 0 && g.flight?.kind !== 'shot') {
       endPeriod()
       return
     }
     if (g.shot <= 0 && g.flight?.kind !== 'shot') {
       if (g.owner) g.owner.to++
-      sound('whistle')
       violation270({s: g.attack}, 'Shot clock violation')
       return
     }
@@ -8277,16 +8423,18 @@ function step(dt, meterTick278) {
       const o=chase.o
       const lead=clamp((dist(p,o)-.82)*.073,0,.19)
       const dx=o.x+o.vx*lead-p.x,dz=o.z+o.vz*lead-p.z
-      const scale=6.1/Math.max(.7,norm2(dx,dz))
-      vx=dx*scale
-      vz=dz*scale
-      sprint=true
-      if (dist(p,o)<1.4) {
-        p.reach=.26
-        p.swipeX=dx/Math.max(.1,norm2(dx,dz))
-        p.swipeZ=dz/Math.max(.1,norm2(dx,dz))
-        p.swipeSide=1
-      }
+      // Brake into contact, shading the runner's near shoulder. A fast
+      // ball-handler can still outrun the defender or pass before the wrap.
+      const gap=norm2(dx,dz)
+      const close=clamp((gap-.49)*7.8,.38,6.3)
+      const trail=clamp((1.45-gap)*1.15,0,.92)
+      const scale=close/Math.max(.1,gap)
+      vx=dx*scale+trail*o.vx
+      vz=dz*scale+trail*o.vz
+      const limit=Math.max(1,norm2(vx,vz)/6.3)
+      vx/=limit
+      vz/=limit
+      sprint=gap>1.18
     } else if (g.flight?.inbound && g.flight.p === p) {
       if (g.flight.time >= 0) {
         vx = -motionMath.sign(p.x) * 3.72
@@ -9317,7 +9465,7 @@ function jump(p, h = 0.56, load = 0.073) {
   p.load = load
   p.jt = p.flightTime + load
   p.jump = 0
-  p.energy = motionMath.max(1, p.energy - 1.9 * (cfg.fatigue ?? 1))
+  p.energy = motionMath.max(1, p.energy - 1.48 * (cfg.fatigue ?? 1))
   return true
 }
 function verticalStep(p, dt) {
@@ -9351,12 +9499,14 @@ function layupFacing270(p, distance, facing) {
 // the line can keep the lane, while a hard drive through the line remains
 // a turnover. Never clamp feet, a landing, contact impulses or the ball.
 function edgeSpeed273(distance, outward, along, velocity) {
-  if (outward <= 0 || distance > 1.56) return outward
+  if (outward <= 0 || distance > 1.70) return outward
   const closing = clamp(velocity, 0, 7)
-  const lead = 0.99 + 0.08 * closing
-  const nearLine = easeMotion((lead - distance) / (lead - 0.46))
-  const glancing = easeMotion((motionMath.abs(along) / (motionMath.abs(along) + outward) - 0.10) / 0.68)
-  return outward * (1 - nearLine * (0.23 + 0.60 * glancing))
+  // Let a closing runner start braking about a shoe width sooner. Only
+  // shallow angles get the extra protection, preserving a direct drive.
+  const lead = 1.10 + 0.084 * closing
+  const nearLine = easeMotion((lead - distance) / (lead - 0.49))
+  const glancing = easeMotion((motionMath.abs(along) / (motionMath.abs(along) + outward) - 0.09) / 0.68)
+  return outward * (1 - nearLine * (0.23 + 0.62 * glancing))
 }
 function drivePlayer(p, dt, vx, vz, active, sprint) {
   let def = p.s !== g.attack,
@@ -9474,6 +9624,19 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
   }
   vx *= factor
   vz *= factor
+  if (active && ball && p.runOn280 > 0) {
+    // Allow a step to take control after a running catch. Any stick input,
+    // move or shot takes priority. Along the sideline keep forward momentum
+    // without carrying the player outwards through the line.
+    if (inputSpeed || motion || planting || !p.caught || g.half-motionMath.abs(p.x)<2.4)
+      p.runOn280=0
+    else {
+      const carry=easeMotion(p.runOn280/.08)
+      vx=p.vx*carry
+      vz=motionMath.abs(p.z)>6 && p.vz*p.z>0 ? 0 : p.vz*carry
+      p.runOn280-=dt
+    }
+  }
   if (active && ball && onGround && !motion && !planting && !diving && !p.jt &&
       !g.ft && !g.pr && !g.tip && !g.dead && !g.check && !g.inbound && inputSpeed > 0) {
     const oldX = vx
@@ -9572,7 +9735,7 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     p.energy +
       dt *
         (cfg.fatigue ?? 1) *
-        ((speed < 1 ? 3.55 : sprint ? -6.35 : speed > 5.7 ? -2.65 : speed < 3.5 ? 0.86 : -0.33) -
+        ((speed < 1 ? 3.7 : sprint && speed > 3.5 ? -4.45 : speed > 5.7 ? -1.95 : speed < 3.5 ? 0.97 : -0.25) -
           (g.press274 && def && !p.s && speed > 1 ? 1.1 : 0)),
     1,
     100,
@@ -9587,6 +9750,9 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     !motion && !diving && p.passing <= 0
   if (travelling) facing = motionMath.atan2(p.vx, p.vz)
   if (p.passing > 0) facing = p.passAngle
+  const foulRun=g.chase276
+  if (p===foulRun?.q && dist(p,foulRun.o)<1.4)
+    facing=motionMath.atan2(foulRun.o.x-p.x,foulRun.o.z-p.z)
   let yaw = angleDelta(facing, p.ang),
     turnRate = (planting ? 15 : stance ? 10.4 : 8.9 + 2.3 * p.handle) * jitter
   const swivel =
@@ -10279,7 +10445,7 @@ function randomBadge272(who) {
   </section>`
 }
 function formatName(size, ranked) {
-  if (size === 1) return '1v1  /  Half court  ·  First to 21'
+  if (size === 1) return '1v1  /  Half court  ·  1s and 2s  ·  First to 21'
   return '5v5  /  Full court  ·  ' +
     (ranked ? rankedQuarterSeconds / 60 + ' min quarters' : '1 min quarters / 8 min college halves')
 }
@@ -10683,7 +10849,7 @@ async function subscribeCourt(d) {
     }))
     chan
       .on('broadcast', { event: 'play' }, ({ payload }) => {
-        if (d.channel === chan) receiveDuel(d, payload)
+        if (d.channel === chan) dispatchCourt280(d, payload)
       })
       .subscribe((status) => {
         if (d !== duel || d.channel !== chan) return
@@ -10714,6 +10880,7 @@ async function subscribeCourt(d) {
   }
 }
 function netInput(code, down, s = 0, edgeTime) {
+  if (duel?.pending280) flushCourt280(duel)
   if (g?.sub275) return
   let d = duel
   if (!d) return action(code, down, s, undefined, edgeTime)
@@ -10776,7 +10943,7 @@ function useGuestMovement271(d, now) {
   d.sticks ??= [0, 0]
   axes2 = d.sticks
 }
-function sendControls(d, force = false) {
+function sendControls(d, force = false, skip280 = 0) {
   if (d.hold273) return
   const now = performance.now()
   const x = axes[0], z = axes[1], yaw = g.viewYaw || 0
@@ -10789,10 +10956,12 @@ function sendControls(d, force = false) {
       ((!idle || d.keys.KeyW || d.keys.KeyA || d.keys.KeyS || d.keys.KeyD) &&
         Math.abs(angleDelta(yaw, d.sentYaw)) > 0.025)
     // Don't delay a hard cut behind the normal small-change cadence.
-    // Skip redundant intermediate samples on a congested link. Button
-    // edges, starting, stopping and large reversals always take priority.
     const hard = d.central && deflection > .55
-    const limited = d.central && d.ws274?.bufferedAmount>512
+    const buffered = d.central ? (d.ws274?.bufferedAmount || 0) : 0
+    // Never let a stream of small stick corrections queue in front of
+    // the next button edge. Keep stops, starts and hard cuts immediate.
+    if (!hard && idle===wasIdle && buffered>1536) return
+    const limited = buffered>512
     if (idle===wasIdle && now-d.lastSent < (hard?12:turning?(limited?85:32):d.pull?65:140)) return
   }
   const mask = onlineInputs.reduce((m, c, i) => (d.keys[c] ? m | (1 << i) : m), 0)
@@ -10801,6 +10970,7 @@ function sendControls(d, force = false) {
   d.sentZ = z
   d.sentYaw = yaw
   const input = { type: 'input', seq: ++d.seq, mask, x, z, yaw }
+  if (skip280 && !d.ranked) input.skip280=skip280
   // A fast-changing stick can send several updates before an ACK. Keep
   // send times on this device so different client clocks never mix.
   const sent = d.sendTimes ??= new Array(32)
@@ -10984,10 +11154,40 @@ function publishGame(d) {
   d.quickUpdate = false
   matchMessage(d, packet)
 }
-function receiveDuel(d, m, server274 = false) {
+// On an ordered connection a short stall delivers several complete poses
+// in one browser turn. Coalesce only redundant motion, never a control,
+// possession change, whistle, shot response, substitution or final result.
+function dispatchCourt280(d, m, server = false) {
+  if (d !== duel || !m || !g || d.done) return
+  if (d.central && !server && m.type !== 'hello' && m.type !== 'break') return
+  const now = performance.now()
+  if (m.type === 'tick' && remote274(d)) {
+    if (d.hold273 || !Number.isFinite(m.t) || m.t < (d.pending280?.packet.t ?? g.t)) return
+    const ordinary = m.packed && g.started && !g.opening &&
+      m.owner === g.ps.indexOf(g.owner) && m.attack === g.attack &&
+      !!m.meter === !!g.meter && !d.pull && !!m.flight === !!g.flight &&
+      !!m.inbound === !!g.inbound && !!m.check === !!g.check &&
+      !!m.ft === !!g.ft && !!m.tip === !!g.tip &&
+      m.call?.title === g.call?.title && m.sub275?.id === g.sub275?.id &&
+      m.score?.[0] === g.score[0] && m.score?.[1] === g.score[1]
+    d.pending280 = null
+    if (ordinary && d.received != null && now-d.received < 13) {
+      d.pending280 = { packet:m, server, now }
+      return
+    }
+  } else if (m.type === 'break' || m.type === 'final') flushCourt280(d)
+  receiveDuel(d, m, server, now)
+}
+function flushCourt280(d) {
+  const q = d.pending280
+  if (!q) return
+  d.pending280 = null
+  if (d.received != null && !d.hold273) receiveDuel(d, q.packet, q.server, q.now)
+}
+function receiveDuel(d, m, server274 = false, receivedAt = performance.now()) {
   if (d !== duel || !m || !g || d.done) return
   if (d.central && !server274 && m.type !== 'hello' && m.type !== 'break') return
-  d.stamp = performance.now()
+  d.stamp = receivedAt
   if (m.type === 'break') return hintBreak273(d,m)
   if (d.hold273 && (m.type === 'input' || m.type === 'tick')) return
   if (m.type === 'hello') {
@@ -11017,6 +11217,10 @@ function receiveDuel(d, m, server274 = false) {
     )
       return
     d.lastPacket = m.seq
+    if (m.skip280 && !d.ranked && dismiss280(m.skip280)) {
+      d.quickUpdate=true
+      return
+    }
     d.lastControlsAt = d.stamp
     if (m.mask !== d.mask || Math.abs(m.x - (d.sticks?.[0] || 0)) +
         Math.abs(m.z - (d.sticks?.[1] || 0)) > 0.38) {
@@ -11082,7 +11286,7 @@ function receiveDuel(d, m, server274 = false) {
       beginGame()
     }
     if (g.opening) finishOpening270()
-    applyCourtPacket(m, d)
+    applyCourtPacket(m, d, receivedAt)
   } else if (
     remote274(d) &&
     m.type === 'final' &&
@@ -11132,7 +11336,7 @@ function advanceRemotePose(p, blend) {
     p.netFeet = null
   }
 }
-function applyCourtPacket(m, d) {
+function applyCourtPacket(m, d, now = performance.now()) {
   const v = m.ps
   if (
     m.ironHit &&
@@ -11172,10 +11376,9 @@ function applyCourtPacket(m, d) {
   if (Number.isSafeInteger(m.ack) && m.ack <= d.seq && d.seq - m.ack < 32 &&
       m.ack > (d.acked || 0) && sent != null) {
     d.acked = m.ack
-    const delay = clamp(performance.now() - sent, 0, 350)
-    d.roundTrip = d.roundTrip == null ? delay : d.roundTrip + (delay - d.roundTrip) * 0.2
+    const delay = clamp(now - sent, 0, 350)
+    d.roundTrip = d.roundTrip == null ? delay : d.roundTrip + clamp(delay - d.roundTrip,-75,42) * 0.2
   }
-  const now = performance.now()
   const restart =
     g.sub275?.id !== m.sub275?.id || d.received == null || now - d.received > 380 || delta > 0.38 ||
     (m.inbound && !g.inbound) || (m.check && !g.check) || (m.tip && !g.tip)
@@ -11194,10 +11397,12 @@ function applyCourtPacket(m, d) {
       // Shorten the display buffer on steady links. Increase it gently when
       // arrivals bunch up, without replaying the missing frames.
       c.jitter = (c.jitter ?? 0.008)*0.90 + Math.min(0.048,Math.abs(error))*0.10
-      const goal = clamp(0.008 + c.jitter*1.45,0.011,0.042)
+      const goal = clamp(0.005 + c.jitter*1.28,0.008,0.034)
       c.pad = (c.pad ?? 0.024)*0.88 + goal*0.12
     }
-    c.offset += clamp(error * (d.central ? 0.10 : 0.12), -0.004, 0.004)
+    // A bunched late delivery must not permanently move the simulation
+    // clock backwards. Follow genuine changes over subsequent samples.
+    c.offset += clamp(error * (d.central ? 0.10 : 0.12), -0.004, error>.045 ? .001 : .004)
   }
   for (let i = 0; i < v.length; i++) {
     const [fields, feet, trick, passKind, finishType, cheer] = v[i],
@@ -11303,6 +11508,23 @@ function applyCourtPacket(m, d) {
         ? m.flight[6]
         : null,
   }
+  if (d.stream) {
+    // Estimate flight from two *authoritative* samples. Never reuse the
+    // displayed ball, which may already include a correction or prediction.
+    const f=g.flight, prev=d.stream.air280
+    d.stream.air280=null
+    if (f && (f.kind==='pass' || f.kind==='shot') && f.type!=='Dunk' &&
+        f.type!=='Tip' && Number.isFinite(f.time) && Number.isFinite(f.dur)) {
+      const a=d.stream.air280={f,goal}
+      if (prev && prev.f.p===f.p && prev.f.q===f.q && prev.f.type===f.type &&
+          prev.f.kind===f.kind && prev.f.dur===f.dur && delta>.01 && delta<.105 &&
+          Math.abs(f.time-prev.f.time-delta)<.005) {
+        const vx=(goal.x-prev.goal.x)/delta, vz=(goal.z-prev.goal.z)/delta
+        const vy=(goal.y-prev.goal.y)/delta-4.905*delta
+        if (vx*vx+vy*vy+vz*vz<484) Object.assign(a,{vx,vy,vz})
+      }
+    }
+  }
   remoteAudio(m, d)
   d.received = now
 }
@@ -11391,13 +11613,22 @@ function renderVisitor269(d, dt) {
     }
   }
 }
-// Carry free running over a late snapshot, for at most 57 ms. Only the
-// host resolves collisions, catch attempts and shot outcomes.
-function coastVisitor272(dt) {
+// Bridge a short Wi-Fi hitch with bounded movement in clear running lanes.
+// The host still decides possession, collisions, shots and every clock.
+function coastVisitor272(dt, age) {
   if (g.dead > 0 || g.ft || g.tip || g.check || g.inbound || g.ended) return
   for (const p of g.ps) {
     if (p.jt > 0 || p.follow > 0 || p.reach > 0 || (p === g.owner && g.meter)) continue
-    let x = p.vx * dt, z = p.vz * dt
+    // Do not extrapolate a stop, planting cut or collision through another
+    // player. Beyond the normal one-packet budget require an actual run.
+    let span = dt
+    const speed = norm2(p.vx,p.vz)
+    if (age>.057) {
+      const extra = Math.min(dt,age-.057)
+      const moving = easeMotion((speed-1.1)/2.5)
+      span -= extra * (1-moving)
+    }
+    let x = p.vx * span, z = p.vz * span
     if (x * x + z * z < 0.000001) continue
     const margin = Math.min(p.x + (g.halfcourt ? 0 : g.half), g.half - p.x, 7.62 - Math.abs(p.z))
     let clear = easeMotion((margin - 0.19) / 0.31)
@@ -11411,16 +11642,42 @@ function coastVisitor272(dt) {
     z *= clear
     p.x += x
     p.z += z
+    // Match footwork() cadence without simulating another possession.
+    // Keep a planted shoe still until the hip travels past a natural stride.
+    const H=p.h/1.87
+    const stride=clamp((1.11+speed*.321)*H*p.form.step*(.95+.0005*p.energy),.9,3.38*H)*
+      (1-.28*p.defense*Math.abs(p.turn))
+    p.step+=TAU*span*clear*speed/stride
     if (p.feet) for (const shoe of p.feet) {
-      if (shoe.lift < 0.019) continue
+      const trail=((p.x-shoe.x)*p.vx+(p.z-shoe.z)*p.vz)/speed
+      if (shoe.lift < .019 && trail<.32*H) continue
       shoe.x += x
       shoe.z += z
     }
     if (g.owner === p) {
-      g.ball.x += x
-      g.ball.z += z
+      if (!(p.caught>0 || p.move>0 || p.cpuRise>0 || p.passing>0 || p.lineForm)) {
+        p.bounce=(p.bounce%1)+span*p.form.tempo*(1.49+speed*.113+.19*p.handle)
+        Object.assign(g.ball,handPos(p))
+      } else {
+        g.ball.x += x
+        g.ball.z += z
+      }
     }
   }
+}
+function coastBall280(a, age) {
+  // Stop before a possible catch or impact. Only the server may change
+  // possession, rebound, bounce or score.
+  if (!a || a.vx==null || a.f!==g.flight || g.owner || g.dead>0 || g.tip || g.ft || g.inbound || g.check) return
+  const t=Math.min(.082,age,a.f.dur-a.f.time-.035)
+  if (t<=0) return
+  const x=a.goal.x+a.vx*t, z=a.goal.z+a.vz*t
+  const y=a.goal.y+a.vy*t-4.905*t*t
+  if (y<.16 || Math.abs(x)>g.half || Math.abs(z)>7.6 ||
+      (a.f.kind==='shot' && y<3.32 && norm2(Math.abs(x)-g.rim,z)<.48)) return
+  g.ball.x=x
+  g.ball.y=y
+  g.ball.z=z
 }
 function guestFrame(d, dt) {
   sendControls(d)
@@ -11431,7 +11688,10 @@ function guestFrame(d, dt) {
     // than resetting an interpolation timer every time a packet arrives.
     const target = performance.now() * 0.001 - c.offset - (c.pad ?? 0.032)
     const scale = clamp(1 + 6 * (target - c.t - dt), 0.8, 1.22)
-    const next = Math.max(c.t, Math.min(g.t + 0.057, c.t + dt * scale))
+    // The first frame after a hitch must advance only one display step.
+    // Stop predicting after a short gap even if the feed goes silent.
+    const limit = g.dead > 0 || g.ft || g.tip || g.check || g.inbound ? .057 : .15
+    const next = Math.max(c.t, Math.min(g.t + limit, c.t + dt * scale))
     left = Math.max(0, g.t - c.t)
     elapsed = next - c.t
     // If the last displayed frame already ran ahead, carry the new
@@ -11449,7 +11709,10 @@ function guestFrame(d, dt) {
     g.ball.z += (d.targetBall.z - g.ball.z) * blend
     if (blend === 1) d.targetBall = null
   }
-  if (coast > 0) coastVisitor272(coast)
+  if (coast > 0) {
+    coastVisitor272(coast, c.t - g.t)
+    coastBall280(c.air280,c.t-g.t)
+  }
   if (d.pull && performance.now() - d.pull.start > 1500) d.pull = null
   if (g.meter) g.charge += Math.min(dt, 0.08)
   courtAudioTick()
@@ -11648,7 +11911,7 @@ function drawMatchroom() {
   menu.innerHTML = `<div class="mStage">
  ${roomTop(category, label, duel ? 'Leave' : 'Back')}
  <main class="mInner"><div class="mCenter"><div class="mVenue">${venue}</div><h1>${g.bt ? 'Blacktop' : 'Matchup'}</h1>
- <div class="mVenue">${g.bt ? 'First to 21' : clock(g.periodLength || gamePeriodSeconds()) + (g.periods === 2 ? ' halves' : ' quarters')}</div></div>
+ <div class="mVenue">${g.bt ? (g.halfcourt ? '1s and 2s · First to 21' : 'First to 21') : clock(g.periodLength || gamePeriodSeconds()) + (g.periods === 2 ? ' halves' : ' quarters')}</div></div>
  <div class="mTogether">
  <section id="slot0" class="mClub">${lineupBanner(0)}</section>
  <span class="mVs">VS</span>
@@ -11880,7 +12143,7 @@ document.addEventListener('visibilitychange', resumeBoard)
 addEventListener('online', resumeBoard)
 function sendReady(d) {
   if (!g || d !== duel || d.done) return
-  const msg = { type: 'hello', v: 279, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
+  const msg = { type: 'hello', v: 281, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
   if(d.ranked && d.pauseSeq) msg.pauseSeq=d.pauseSeq
   msg.bug = preferredBug273(cfg.scorebug)
   if (!g.started || !d.peerAccepted) msg.order = orderFor(d.side)
@@ -11906,7 +12169,7 @@ function updateReady(d, msg) {
   )
 }
 function acceptReady(d, m) {
-  d.versionMismatch = m.v !== 279 || !!m.central !== !!d.central
+  d.versionMismatch = m.v !== 281 || !!m.central !== !!d.central
   if (d.versionMismatch) {
     updateReady(d)
     return
@@ -12118,7 +12381,7 @@ function showBreak273(d,section='main') {
   bindTarget=null
   backAction=menuBack273
   menu.className='break273'
-  menu.innerHTML=`<section class="breakSheet273" role="dialog" aria-modal="true" aria-labelledby="breakTitle273">
+  menu.innerHTML=`<section class="breakSheet273" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="breakTitle273">
     <header><div><div class="cap">Ranked &nbsp; / &nbsp; ${d.size}v${d.size}${d.central ? ' · Server' + (Number.isFinite(d.ping274)?' · '+d.ping274+' ms':'') : ''}</div><h2 id="breakTitle273">${head}</h2></div>
     ${stopped?'<div role="timer" aria-label="Time until play resumes" id="breakTime273">1:00</div>':''}</header>
     ${stopped?'<div class="breakTrack273"><i id="breakTrack273"></i></div>':''}
@@ -12127,7 +12390,7 @@ function showBreak273(d,section='main') {
   </section>`
   menu.scrollTop=0
   // Do not put focus on a button that can forfeit via a held shoot key.
-  menu.querySelector?.('button:not(.breakQuit273)')?.focus({preventScroll:true})
+  menu.querySelector?.('.breakSheet273')?.focus({preventScroll:true})
   if(stopped) paintBreak273(d)
 }
 function closeBreak273(d) {
@@ -12855,9 +13118,13 @@ function scoreDescription264(s, practice) {
     })
     .join('. ')
 }
+// The 90 Hz simulation can leave a few billionths of a second above
+// an integer. Use the same boundary for the readouts, color and tick.
+const lastEight280 = (seconds) => seconds <= 8.0000001
+const clockRed280 = '#ff4d56'
 function scoreClock26(s) {
   if (s.bt) return 'TO 21'
-  if (s.time < 10) return (Math.ceil(Math.max(0, s.time) * 10) / 10).toFixed(1)
+  if (s.time < 10) return (Math.ceil(Math.max(0, s.time - 1e-7) * 10) / 10).toFixed(1)
   return clock(s.time)
 }
 function scoreQuarter26(s) {
@@ -12871,8 +13138,8 @@ function scoreShot26(s) {
   return s.tip
     ? '—'
     : s.shot < 5
-      ? (Math.ceil(Math.max(0, s.shot) * 10) / 10).toFixed(1)
-      : String(Math.ceil(s.shot))
+      ? (Math.ceil(Math.max(0, s.shot - 1e-7) * 10) / 10).toFixed(1)
+      : String(Math.ceil(s.shot - 1e-7))
 }
 function scoreTeam26(i) {
   const [primary, accent] = DB[i].colors
@@ -12899,12 +13166,14 @@ function composeScore26(c, s, layout, practice) {
   const white = '#fff',
     ink = '#0c1019',
     smoke = '#c7ced9',
-    gold = '#ffd05a',
-    red = '#d70e30'
+    gold = '#ffd05a'
   const time = scoreClock26(s),
     q = scoreQuarter26(s),
     shot = scoreShot26(s),
-    urgent = !s.tip && s.shot <= 5
+    urgent = !s.tip && lastEight280(s.shot),
+    periodUrgent = !s.bt && lastEight280(s.time),
+    timeInk = periodUrgent ? '#b20920' : ink,
+    timeLight = periodUrgent ? clockRed280 : white
   const rect = (x, y, a, b, color) => {
     c.fillStyle = color
     c.fillRect(x, y, a, b)
@@ -12971,8 +13240,9 @@ function composeScore26(c, s, layout, practice) {
     } else txt(tag, x, y, 13, col, space)
   }
   const shotBlock = (x, y, a, b, invert = false) => {
-    rect(x, y, a, b, urgent ? red : invert ? '#ebeef3' : '#303542')
-    txt(shot, x + a * 0.5, y + b * 0.5 - 1, Math.min(b * 0.84, 29), urgent || !invert ? white : ink, a - 7)
+    rect(x, y, a, b, urgent ? '#210710' : invert ? '#ebeef3' : '#303542')
+    if (urgent) rect(x, y + b - 1.5, a, 1.5, '#d21c36')
+    txt(shot, x + a * 0.5, y + b * 0.5 - 1, Math.min(b * 0.84, 29), urgent ? clockRed280 : invert ? ink : white, a - 7)
   }
   const showTimeouts = timeoutsEnabled261(s) && !practice
   // Fast Break and Split retain the explicit count. The other four use
@@ -13033,7 +13303,7 @@ function composeScore26(c, s, layout, practice) {
       score(k, mirror(185), 30, 43, 58)
       arrow(k, mirror(150), 32, k ? -1 : 1)
     }
-    txt(time, 283, 19, 32, white, 108)
+    txt(time, 283, 19, 32, timeLight, 108)
     txt(q, 259, 47, 18, smoke, 43)
     shotBlock(285, 35, 46, 25)
   } else if (id === 2) {
@@ -13055,7 +13325,7 @@ function composeScore26(c, s, layout, practice) {
     }
     txt(q, 441, 29, 22, ink, 42)
     rect(466, 12, 1, 36, '#9ea2ac')
-    txt(time, 510, 28, 33, ink, 79)
+    txt(time, 510, 28, 33, timeInk, 79)
     shotBlock(555, 9, 46, 42)
   } else if (id === 3) {
     // Showcase. Angled foil trim frames an inset game clock.
@@ -13074,7 +13344,7 @@ function composeScore26(c, s, layout, practice) {
     }
     poly('#c7b282', 192, 0, 334, 0, 312, 72, 214, 72)
     poly(ink, 195, 0, 331, 0, 310, 72, 216, 72)
-    txt(time, 263, 20, 34, white, 99)
+    txt(time, 263, 20, 34, timeLight, 99)
     txt(q, 241, 51, 17, smoke, 33)
     shotBlock(260, 39, 42, 26, true)
   } else if (id === 4) {
@@ -13091,7 +13361,7 @@ function composeScore26(c, s, layout, practice) {
       score(k, 158, y + 20, 33, 42)
     }
     panel(184, 0, 92, 44, '#282e39', '#121720')
-    txt(time, 230, 20, 32, white, 84)
+    txt(time, 230, 20, 32, timeLight, 84)
     txt(q, 206, 65, 21, white, 39)
     shotBlock(229, 45, 47, 43, true)
   } else if (id === 5) {
@@ -13110,11 +13380,11 @@ function composeScore26(c, s, layout, practice) {
     panel(0, 72, w, 32, '#fff', '#c9ced6')
     txt(q, 38, 87, 20, ink, 56)
     rect(75, 78, 1, 19, '#a8aab1')
-    txt(time, 128, 87, 26, ink, 85)
+    txt(time, 128, 87, 26, timeInk, 85)
     shotBlock(187, 72, 68, 32)
   } else {
     // Baseline. Left clock with diagonal trim and a light home strip.
-    txt(time, 45, 20, 30, white, 82)
+    txt(time, 45, 20, 30, timeLight, 82)
     txt(q, 21, 63, 19, smoke, 35)
     shotBlock(42, 48, 43, 31)
     for (let k = 0; k < 2; k++) {
@@ -13153,7 +13423,8 @@ function paintScore26(c, W, H, state) {
     scoreClock26(state),
     scoreQuarter26(state),
     scoreShot26(state),
-    state.shot <= 5,
+    lastEight280(state.shot),
+    lastEight280(state.time),
     state.score[0],
     state.score[1],
     state.attack,
@@ -14112,6 +14383,7 @@ function closeCourt274(d) {
   clearInterval(d.watch274)
   const old = d.ws274
   d.ws274 = null
+  d.pending280 = null
   d.link274 = false
   if (old) old.close()
 }
@@ -14187,7 +14459,7 @@ function openCourt274(d) {
     } else if (m.type === 'break') {
       hintBreak273(d,m)
     } else if (m.type === 'tick' || m.type === 'final') {
-      receiveDuel(d,m,true)
+      dispatchCourt280(d,m,true)
     }
   }
 }
@@ -14241,16 +14513,27 @@ function rotateTired(why='Period break') {
   const cap = g.pro ? 6 : 5, mandatory = g.ft?.left > 1, rows = []
   const now = (g.period-1)*g.periodLength + g.periodLength - g.time
   const last = g.lastSub275 ??= [0,0]
+  // Bench recovery follows elapsed game time. Extra whistles and repeated
+  // timeouts in the same possession must not manufacture fresh legs.
+  const elapsed=Math.max(0,now-(g.restAt280??0))
+  g.restAt280=now
+  const restGain=Math.min(100,elapsed*.58)+(intermission?32:0)
   const before = g.ps.slice()
   for (let s=0;s<2;s++) {
     const reserves = g.rosters[s].filter(p=>!before.includes(p))
+    for (const p of reserves) p.energy=Math.min(100,p.energy+restGain)
     const available = reserves.filter(p=>p.foul < cap && !p.custom)
     const first = rows.length
     const queue = g.requests275?.[s]?.slice() || []
-    const next = (p) => {
-      const value = q => q.energy*0.68 + q.ovr + (q.pos === p.pos ? 11 : 0) -
-        Math.min(11,Math.abs(q.h-p.h)*58)
-      return available.sort((a,b)=>value(b)-value(a))[0]
+    const role = p => /^(PG|SG|G)/.test(p.pos)?0:/^(C|PF)/.test(p.pos)?2:1
+    const closing = g.period>=g.periods && g.time<=Math.min(90,g.periodLength*.45)
+    const starters=g.rosters[s].slice(0,5)
+    const next = (p, pool=available) => {
+      const value = q => q.energy*(closing ? .28 : .64) + q.ovr +
+        (q.pos && q.pos===p.pos ? 12 : role(q)===role(p)?8:-4*Math.abs(role(q)-role(p))) -
+        Math.min(11,Math.abs(q.h-p.h)*58) - (q.foul===cap-1 && !closing?10:0) +
+        (starters.includes(q) && q.energy>62 ? (closing?14:4) : 0)
+      return pool.slice().sort((a,b)=>value(b)-value(a))[0]
     }
     function replace(p,q) {
       if (!p || !q || p===g.ft?.p || !g.ps.includes(p) || g.ps.includes(q) ||
@@ -14282,7 +14565,7 @@ function rotateTired(why='Period break') {
     for (const p of on(s).slice()) if (p.foul>=cap) {
       const req=queue.find(r=>r.p===p)
       const q=req && available.includes(req.q) ? req.q :
-        (available.find(q=>!queue.some(r=>r.q===q)) || next(p))
+        (next(p,available.filter(q=>!queue.some(r=>r.q===q))) || next(p))
       if (replace(p,q) && p.custom && g.lock) {
         g.sat=true
         g.bench={athlete:p,fast:false,fouled:true,prompt:true}
@@ -14310,7 +14593,11 @@ function rotateTired(why='Period break') {
       if (!queue.length && automatic && rows.length===first && available.length &&
           (!last[s] || gap>=Math.max(60, Math.min(105,g.periodLength*0.55)))) {
         const rest = on(s).filter(p=>p!==g.ft?.p && !p.custom && !(g.lock && !s && p===g.ps[g.control]))
-        const p=rest.sort((a,b)=>a.energy-b.energy || b.mins-a.mins)[0]
+        const danger = p => !closing && (p.foul>=cap-1 ||
+          (g.period===1 && p.foul>=Math.max(2,cap-3) && g.time>g.periodLength*.25))
+        const returning=closing && !coached && Math.abs(g.score[0]-g.score[1])<=12
+        const priority=p=>p.energy - (danger(p)?42:0) - (returning && !starters.includes(p)?22:0)
+        const p=rest.sort((a,b)=>priority(a)-priority(b) || b.mins-a.mins)[0]
         if (p) {
           const q=next(p)
           const fatigued = coached ? coachSub274(p,q) : p.energy<49 && q.energy>p.energy+22
@@ -14318,12 +14605,14 @@ function rotateTired(why='Period break') {
           const rotation = !coached && !g.bench && p.mins>=1.25 && cfg.fatigue!==0 && g.period<=g.periods &&
             gap >= Math.max(92,Math.min(185,g.periodLength*0.66))+s*25 &&
             !(g.period===g.periods && g.time<45) && q.ovr>=p.ovr-13 && q.energy>=p.energy-2
-          if (fatigued || rotation) replace(p,q)
+          const protect=!coached && danger(p) && q.foul<p.foul && q.energy>51 && q.ovr>=p.ovr-16
+          const closeOut=returning && !starters.includes(p) && starters.includes(q) &&
+            q.energy>58 && q.ovr>=p.ovr && role(q)===role(p)
+          if (fatigued || (!closing && rotation) || protect || closeOut) replace(p,q)
         }
       }
     }
     if (rows.length>first) last[s]=Math.max(0.01,now)
-    for (const p of reserves) if (!g.ps.includes(p)) p.energy=Math.min(100,p.energy+(intermission?32:9))
   }
   if (!rows.length) return
   g.passFrom=g.pattern=g.picker=g.coverage=null
@@ -14333,12 +14622,12 @@ function rotateTired(why='Period break') {
   g.green=0
   if (g.inbound) inboundRead(g.inbound)
   g.subNumber275=(g.subNumber275||0)+1
-  g.sub275={id:g.subNumber275,elapsed:0,duration:1.92+0.32*(Math.max(...[0,1].map(s=>rows.filter(r=>r[0]===s).length))-1),why,rows}
+  g.sub275={id:g.subNumber275,elapsed:0,duration:3.15+0.42*(Math.max(...[0,1].map(s=>rows.filter(r=>r[0]===s).length))-1),why,rows}
   clearKeys()
 }
 function readSub275(obj) {
   if (!obj || !Number.isSafeInteger(obj.id) || obj.id<1 || !Number.isFinite(obj.elapsed) ||
-      !Number.isFinite(obj.duration) || obj.duration<1 || obj.duration>3.3 || obj.elapsed<0 ||
+      !Number.isFinite(obj.duration) || obj.duration<1 || obj.duration>5 || obj.elapsed<0 ||
       obj.elapsed>obj.duration || !Array.isArray(obj.rows) || !obj.rows.length || obj.rows.length>10 ||
       !['Free throw','Dead ball','Period break','Timeout'].includes(obj.why)) return null
   for (const row of obj.rows) {
@@ -14411,6 +14700,48 @@ function renderSubs275(dt) {
   ctx.save()
   paintScore26(ctx,innerWidth,innerHeight,g)
   ctx.restore()
+}
+
+// Positive IDs identify personnel changes. Negative IDs identify calls.
+// The authority validates both the current ID and game mode, so a delayed
+// Skip can never dismiss the *next* notice or one in a ranked game.
+function noticeId280() {
+  if (!g?.started || g.ended || g.paused || g.opening || g.replay || duel?.ranked) return 0
+  if (g.sub275) return g.sub275.id
+  if (!g.call || g.dead<=0 || !/foul/i.test(g.call.title)) return 0
+  return g.call.notice280 || 0
+}
+function dismiss280(id) {
+  if (!Number.isSafeInteger(id) || !id || id!==noticeId280()) return false
+  clearKeys()
+  if (id>0) finishSub275(id)
+  else {
+    // Let the regular dead-ball transition complete a free throw setup,
+    // queued substitutions, check ball or inbound on the very next tick.
+    if (g.after==='nextFreeThrow') {
+      g.after=''
+      g.drop=null
+      placeFT()
+    } else if (g.ft?.wait) placeFT()
+    g.dead=1/180
+  }
+  return true
+}
+function skipNotice280() {
+  const id=noticeId280()
+  if (!id) return
+  if (remote274(duel)) sendControls(duel,true,id)
+  else dismiss280(id)
+}
+let skipWas280=0
+function showSkip280() {
+  const id=noticeId280()
+  if (id===skipWas280) return
+  skipWas280=id
+  const button=$('skip280')
+  if (!button) return
+  button.hidden=!id
+  if (id) button.setAttribute?.('aria-label',id>0?'Skip substitution notice':'Skip foul notice')
 }
 
 // A customizable picker can deliver key events to the page. Leave its
@@ -14727,7 +15058,8 @@ function askFoul276(s) {
   g.chase276={q,o,until:g.t+1.15}
   g.retry276=g.t+1.4
   flash('Foul attempt · '+q.name,0.9)
-  reachFoul276()
+  q.swipeLive=false
+  q.lunge=0
 }
 function chaseValid276() {
   const c=g.chase276
@@ -14740,7 +15072,25 @@ function reachFoul276() {
   if (!c) return false
   const {q,o}=c
   const gap=dist(q,o)
-  if (gap>0.82 || q.jt>0 || o.jump>.45) return false
+  const dx=o.x-q.x,dz=o.z-q.z
+  const facing=(motionMath.sin(q.ang)*dx+motionMath.cos(q.ang)*dz)/Math.max(.05,gap)
+  if (gap>1.08 || q.jt>0 || o.jump>.45 || facing<.48) {
+    c.start=null
+    return false
+  }
+  if (c.start==null) {
+    c.start=g.t
+    q.swipeSide=dx*motionMath.cos(q.ang)-dz*motionMath.sin(q.ang)>0 ? 1 : -1
+  }
+  // Ease the existing reach rig into a deliberate contact pose. Use the
+  // same arm fields for both clients, replay and the fallback renderer.
+  const age=g.t-c.start
+  q.reach=.347-Math.min(.176,age*.83)
+  q.swipeX=dx/gap
+  q.swipeZ=dz/gap
+  if (age<.18 || facing<.81 || gap>Math.min(.8,q.radius+o.radius+.115)) return false
+  q.hit=.46
+  o.hit=.72
   g.chase276=null
   const attempts=g.meter || o.cpuRise>0 || o.lifted ? (beyond(o)?3:2) : 0
   foul(q,o,attempts,true)
@@ -15442,6 +15792,7 @@ function rankedBudget273(d, ms) {
 }
 function frame(t) {
   requestAnimationFrame(frame)
+  showSkip280()
   let dt = (t - lastTime) * 0.001
   if (!g || g.paused || !g.started) {
     if (ac) ambience()
@@ -15450,6 +15801,7 @@ function frame(t) {
     if (duel?.ranked) duel.frameDue273 = duel.simAt273 = null
     return
   }
+  if (duel?.pending280) flushCourt280(duel)
   const ranked = duel?.ranked
   const paint = ranked ? rankedPaint273(duel, t) : dt >= 1 / cfg.fps - 0.0011
   // Keep controller edges, input messages and the host's 90 Hz fixed
@@ -15572,6 +15924,7 @@ function pollPad() {
         if (down) replayButton26(j)
         continue
       }
+      if (down && j===0 && noticeId280()) { skipNotice280();continue }
       if (g?.sub275) continue
       if (g?.opening) {
         if (down && (j === 0 || j === 9)) skipOpening270()
@@ -15593,6 +15946,7 @@ function pollPad() {
           i = a.indexOf(document.activeElement)
         if (j === 1 || j === 9) modal?.open ? modal.close() : backAction()
         else if (j === 0 && i >= 0) a[i].click()
+        else if (j === 0 && screenID==='rankBreak' && duel?.pauseView273==='main') menuBack273()
         else if ((j === 14 || j === 15) && a[i]?.tagName === 'SELECT') {
           let o = a[i]
           o.selectedIndex = (o.length + o.selectedIndex + (j === 14 ? -1 : 1)) % o.length
@@ -15603,6 +15957,16 @@ function pollPad() {
   })
 }
 addEventListener('keydown', (e) => {
+  if (e.code==='Enter' && noticeId280()) {
+    e.preventDefault()
+    if (!e.repeat) skipNotice280()
+    return
+  }
+  if (e.code==='Enter' && screenID==='rankBreak' && document.activeElement?.classList?.contains?.('breakSheet273')) {
+    e.preventDefault()
+    if (!e.repeat && duel?.pauseView273==='main') menuBack273()
+    return
+  }
   if (g?.sub275 && !g.paused) {
     if (['Enter','Space','Escape'].includes(e.code)) e.preventDefault()
     return
@@ -15700,7 +16064,7 @@ function boxScore() {
           esc(DB[g.teams[s]].name) +
           ' · ' +
           g.score[s] +
-          '</h2></div><div class="table"><table><tr><th>Player</th><th>PTS</th><th>REB</th><th>AST</th><th>FG</th><th>3PM</th><th>FT</th><th>STL</th><th>BLK</th><th>PF</th><th>TO</th></tr>' +
+          '</h2></div><div class="table"><table><tr><th>Player</th><th>PTS</th><th>REB</th><th>AST</th><th>FG</th><th>' + (g.halfcourt && !g.arc276 ? '2PM' : '3PM') + '</th><th>FT</th><th>STL</th><th>BLK</th><th>PF</th><th>TO</th></tr>' +
           r
             .filter((p) => p.mins > 0 || g.ps.includes(p))
             .map(
@@ -15746,7 +16110,7 @@ function pauseMenu(title = 'Game paused') {
   clearKeys()
   shell(
     title,
-    mode + ' · ' + (g.arc276 ? rackTitle276(g.arc276.kind) : g.bt ? 'First to 21' : period() + '   ' + clock(g.time)),
+    mode + ' · ' + (g.arc276 ? rackTitle276(g.arc276.kind) : g.bt ? (g.halfcourt ? '1s and 2s · First to 21' : 'First to 21') : period() + '   ' + clock(g.time)),
     `<div class="pauseBar">${btn('Resume', 'resume()', 'pri')}${btn('Camera', "settings(pauseMenu,'Camera')")}${g.bench ? btn('Skip to return', 'watchBench(true)') : ''}${btn('Controls', 'help(pauseMenu)')}${btn('Settings', 'settings(pauseMenu)')}${!g.arc276 && g.buf.length > 1 ? btn('Replay', 'openReplay26()') : ''}${timeoutButtons261()}${btn(g.pr ? 'End practice' : 'Exit game', 'quitGame()')}</div>
 ${g.staff274 ? coachHuddle274() : ''}
 ${g.lock ? roleHuddle274() : ''}
@@ -15800,8 +16164,8 @@ function quitGame() {
 }
 function finish() {
   if (g.ended) return
+  periodHorn280()
   g.ended = g.paused = true
-  sound('buzz')
   if (duel) {
     onlineFinal()
     return
@@ -15831,7 +16195,7 @@ function rankedBox273(d) {
     const title = esc(DB[d.teams[s]].name)
     return `<section><h3>${logo(d.teams[s],'tiny')}${title} <small>${esc(d.tags[s])}</small></h3>
       <div tabindex="0" role="region" aria-label="${title} player stats"><table>
-      <thead><tr><th scope="col">Player</th>${['PTS','REB','AST','FG','3PM','FT','STL','BLK','PF','TO'].map(k => '<th scope="col">'+k+'</th>').join('')}</tr></thead>
+      <thead><tr><th scope="col">Player</th>${['PTS','REB','AST','FG',d.size===1?'2PM':'3PM','FT','STL','BLK','PF','TO'].map(k => '<th scope="col">'+k+'</th>').join('')}</tr></thead>
       <tbody>${rows.join('')}</tbody></table></div></section>`
   })
   return `<details class="fBox273"${expanded ? ' open' : ''}><summary>Player box score</summary>${tables.join('')}</details>`
@@ -15962,6 +16326,7 @@ function makeWorld() {}
         !Number.isInteger(m.mask) || m.mask<0 || m.mask>=2**onlineInputs.length ||
         ![m.x,m.z,m.yaw].every(Number.isFinite)) return false
     h.last=m.seq
+    if (m.skip280 && !duel.ranked && dismiss280(m.skip280)) return true
     h.at=ms274
     const sticks=[clamp(m.x,-1,1),clamp(m.z,-1,1)]
     if (s) { duel.remoteYaw=m.yaw % TAU; axes2=sticks }
@@ -16039,11 +16404,14 @@ function attach274(server, verify=membership, warmup=6400) {
   function publish(r,only) {
     // Encode the same authoritative frame once for both seats. Never block
     // the fast receiver or pile up obsolete snapshots for a slow receiver.
-    const body=JSON.stringify(r.sim.packet()).slice(0,-1)
+    let body
     const end=r.sim.result()
     for(let s=0;s<2;s++) {
       const ws=r.seats[s]
-      if(!ws || (only && ws!==only) || (!end && ws.bufferedAmount>8192)) continue
+      // If the previous snapshot has not cleared this socket, sending a
+      // second one only increases input-to-display lag on that seat.
+      if(!ws || (only && ws!==only) || (!end && !only && ws.bufferedAmount>0)) continue
+      body ??= JSON.stringify(r.sim.packet()).slice(0,-1)
       send(ws,body+',"ack":'+r.sim.ack(s)+'}')
       if(end) send(ws,end)
     }
@@ -16067,7 +16435,12 @@ function attach274(server, verify=membership, warmup=6400) {
     r.clock+=steps*1000/90
     r.sim.advance(steps)
     r.phase+=steps
-    if(r.phase>=3 || r.sim.result()) {r.phase%=3;publish(r)}
+    if(r.phase>=3 || r.sim.result()) {
+      // After a delayed tick send only current state. Start a new interval
+      // instead of emitting a second snapshot at the next physics step.
+      r.phase=0
+      publish(r)
+    }
   }
   function drop(r) {
     rooms.delete(r.id)
@@ -16183,7 +16556,7 @@ function attach274(server, verify=membership, warmup=6400) {
 }
 if(require.main===module) {
   const transport=attach274(app)
-  app.listen(port,'0.0.0.0',()=>console.log('The League 2.7.9 listening on port '+port))
+  app.listen(port,'0.0.0.0',()=>console.log('The League 2.8.1 listening on port '+port))
   process.on('SIGTERM',()=>{
     for(const c of transport.wss.clients) c.terminate()
     app.close()

@@ -6,7 +6,7 @@ const path = require('node:path')
 const zlib = require('node:zlib')
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8")
 const marker = "const courtHosted274 = false"
-if (!html.includes(marker)) throw Error("Install the matching 2.8.1 index.html")
+if (!html.includes(marker)) throw Error("Install the matching 2.9.0 index.html")
 const raw = Buffer.from(html.replace(marker, "const courtHosted274 = true"))
 const gz = zlib.gzipSync(raw, { level: 4 })
 const port = Number(process.env.PORT || 8080)
@@ -3191,8 +3191,9 @@ const arenaAudio = (() => {
     for (const p of g.ps) {
       if (!p?.feet?.[1]) continue
       let prev = feet.get(p)
-      const left = p.feet[0].lift > 0.013,
-        right = p.feet[1].lift > 0.013
+      // Latch contact once per sole, even on a compressed network pose.
+      const left = p.feet[0].lift > (prev?.left ? .005 : .016),
+        right = p.feet[1].lift > (prev?.right ? .005 : .016)
       if (!prev) {
         prev = {}
         feet.set(p, prev)
@@ -3211,7 +3212,12 @@ const arenaAudio = (() => {
         const lateral = abs(p.vx * prev.vz - p.vz * prev.vx) / max(prev.speed, 0.6)
         const friction = (stopping + 0.91 * lateral) / (elapsed * 18.5)
         const loaded = bounded((speed - 1.06) * 0.42, 0, 1)
-        const shift = (p.move || 0) > 0 && !(prev.move > 0)
+        // Spin friction peaks as the pivot foot takes weight, a few
+        // frames after the button. Grade a cut by force, not the button.
+        const pivot = p.spin > 0 && p.moveTime > 0 && 1 - p.spin/p.moveTime > .095
+        const shift = p.spin > 0 ? pivot && !prev.pivot :
+          (p.move || 0)>0 && !(prev.move>0) && speed>.64
+        prev.pivot = pivot
         const load = bounded(loaded * max(friction, abs(p.bank || 0) * 6.7 + abs(p.turn || 0) * 0.22), 0, 1)
         const previous = prev.strain || 0
         const force = max(load, previous * max(0, 1 - elapsed * 7.2))
@@ -3233,9 +3239,10 @@ const arenaAudio = (() => {
           }
           // Braking on an already planted foot should sound before lift-off.
           // A dribble input in mid-air must never trigger a shoe sound.
-          const brace = previous < 0.63 && load >= 0.63 && stopping / elapsed > 6.1
+          const brace = previous < 0.63 && load >= 0.63 &&
+            (stopping / elapsed > 6.1 || (lateral / elapsed > 8.5 && speed>2.2))
           if ((planted || brace || shift) && g.t > (prev.chirp || 0)) {
-            const effort = max(force, shift ? 0.42 + 0.21 * loaded : 0)
+            const effort = max(force, shift ? (pivot ? .56 : .42) + .21 * loaded : 0)
             const priority = effort * proximity
             if (priority > brake && effort > 0.36) {
               brake = priority
@@ -5041,8 +5048,8 @@ function boundaryContact(p) {
     minX = g.halfcourt ? 0.045 : -limitX
   if (p.x <= minX || p.x >= limitX || motionMath.abs(p.z) >= limitZ) return { x: p.x, z: p.z }
   if (p.x > minX + 0.97 && p.x < limitX - 0.97 && motionMath.abs(p.z) < limitZ - 0.97) return null
-  let along = 0.155 * H,
-    wide = 0.075 * H,
+  let along = 0.142 * H,
+    wide = 0.061 * H,
     rx = motionMath.hypot(sn * along, cs * wide),
     rz = motionMath.hypot(cs * along, sn * wide)
   for (let k = 0; k < 2; k++) {
@@ -5055,8 +5062,8 @@ function boundaryContact(p) {
       rx = norm2(sn * along, cs * wide)
       rz = norm2(cs * along, sn * wide)
     }
-    let x = (foot?.x ?? p.x + s * cs * 0.127) + sn * 0.062,
-      z = (foot?.z ?? p.z - s * sn * 0.127) + cs * 0.062
+    let x = (foot?.x ?? p.x + s * cs * 0.127) + sn * 0.055 * H,
+      z = (foot?.z ?? p.z - s * sn * 0.127) + cs * 0.055 * H
     if (x - rx <= minX || x + rx >= limitX || motionMath.abs(z) + rz >= limitZ)
       return {
         x: motionMath.sign(x) * (motionMath.abs(x) + rx),
@@ -5434,6 +5441,7 @@ function own(p, fresh = false) {
   let changed = g.attack !== p.s || fresh
   // Only carry a runner's stride through a completed lead pass.
   p.runOn280 = !fresh && g.flight?.q === p && g.flight.runOn ? .145 : 0
+  p.board290=p.secure290=p.seal290=0
   p.shotImpact = p.tipGrip = p.dribbleStart = null
   p.pushTime = p.cutLoad = p.steerX = p.steerZ = 0
   g.owner = p
@@ -5587,6 +5595,16 @@ function jumperLift278(p, u, grip) {
     y:grip.y+(p.jump+y-grip.y)*pickup,
   }
 }
+// Integrate a smooth acceleration ramp, a constant-rate pivot and a
+// symmetric release. Roll over the old shoulder, around the low bounce.
+// A shared angle keeps the shoe contacts, grip and skeleton in phase.
+function spinYaw290(p, lead=0) {
+  if (!(p.spin > lead && p.moveTime > 0)) return 0
+  const u = clamp(1 - (p.spin-lead) / p.moveTime, 0, 1)
+  const ramp = .214, t = u > .5 ? 1 - u : u, z = t / ramp
+  const a = (z < 1 ? t * z * z * (1 - .5 * z) : t - .5 * ramp) / (1 - ramp)
+  return -p.hand * TAU * (u > .5 ? 1 - a : a)
+}
 function handPos(p) {
   if (p.lineForm && p === g.owner) return lineGrip(p, p.lineForm - 1)
   let a = p.ang,
@@ -5597,17 +5615,23 @@ function handPos(p) {
     spin = p.spin > 0,
     crossed = p.move > 0 && p.trick !== 'Stepback' && p.trick !== 'Hesitation',
     u = crossed ? clamp(1 - p.move / p.moveTime, 0, 1) : 0,
-    side = crossed ? 2 * easeMotion(u) - 1 : 1,
+    side = crossed ? 2 * easeMotion(spin ? (u - .32) / .36 : u) - 1 : 1,
     low = clamp((p.move || 0) * 6, 0, 1),
     back = crossed && p.trick === 'Behind back'
-  if (spin) a += TAU * p.hand * easeMotion(u)
+  if (spin) a += spinYaw290(p)
   const sn = motionMath.sin(a),
     cs = motionMath.cos(a),
     peak = 1 - (2 * phase - 1) ** 2
   let lat = h * (0.356 + 0.078 * motionMath.min(1, speed / 4) + 0.05 * peak) * side
   let f = 0.236 + 0.11 * motionMath.min(1, speed / 5) + 0.1 * (1 - peak)
   if (back) f -= 0.78 * motionMath.sin(pi * u)
-  if (crossed && !back) f += 0.095 * motionMath.sin(pi * u)
+  if (spin) {
+    // Keep the ball low, on the outside hip. At the transfer its lateral
+    // speed cancels much of the pivot speed, giving it a planted bounce.
+    const tuck = motionMath.sin(pi*u)
+    lat *= 1 - .27*tuck
+    f += (.417 - f) * tuck * tuck
+  } else if (crossed && !back) f += 0.095 * motionMath.sin(pi * u)
   let y = 0.123 + peak * H * (0.486 + 0.034 * (p.form.look - 0.5) - 0.068 * low - 0.031 * p.tempo) + p.jump
   if (p.caught > 0) {
     let mix = easeMotion(p.caught / 0.165)
@@ -5656,6 +5680,7 @@ function handPos(p) {
     z += (p.z + p.dribbleStart.dz - z) * keep
     y += (p.jump + p.dribbleStart.y - y) * keep
   }
+  if(p.secure290>0 && p.tipGrip && p===g.owner && !(p.move>0)) return carryBoard290(p,x,y,z)
   if (p.tipGrip && p.caught > 0) {
     // Gather the ball from the point of contact before starting the first dribble.
     let mix = easeMotion(p.caught / 0.165)
@@ -5925,7 +5950,8 @@ function dribbleMove(p, code) {
   const quick = p.handle * (0.6 + 0.004 * p.energy)
   const wrap = code === 'KeyI' || code === 'KeyJ'
   p.move = p.moveTime =
-    (code === 'KeyU' ? 0.495 : code === 'KeyR' ? 0.4 : 0.415) - (wrap ? 0.098 : 0.073) * quick
+    code === 'KeyU' ? .706 - .113 * quick + .026 * p.mobilityLoad :
+    (code === 'KeyR' ? 0.4 : 0.415) - (wrap ? 0.098 : 0.073) * quick
   p.dribbleStart =
     p === g.owner && g.ball
       ? {
@@ -5945,6 +5971,13 @@ function dribbleMove(p, code) {
   )
   p.energy = motionMath.max(1, p.energy - 2.25 * (cfg.fatigue ?? 1))
   p.spin = code === 'KeyU' ? p.move : 0
+  if (p.spin > 0) {
+    // The move follows the entry lane, including across the top of the key.
+    const v = norm2(p.vx,p.vz)
+    p.axis290 = p.ang + angleDelta(motionMath.atan2(p.vx,p.vz),p.ang) * easeMotion((v-.8)/2.8) * .74
+    p.nextStep = p.hand > 0 ? 1 : 0
+    p.stepIn = motionMath.min(p.stepIn || 0, .048)
+  }
 }
 function attemptReach(p, o) {
   if (p.cd > 0 || p.jt > 0 || g.inbound || g.ft || g.tip || g.pr) return
@@ -6312,16 +6345,24 @@ function placeFT() {
   g.dead = g.call ? Math.max(0.65, g.dead) : 0.65
   g.zoneShot = null
   g.passFrom = null
-  let j = 0
+  // Both teams get the same lane order regardless of which lineup is
+  // first in g.ps. The defending bigs take the two low blocks.
+  const byGlass=(a,b)=>boardSkill(b)-boardSkill(a)
+  const defense=on(1-p.s).sort(byGlass)
+  const attack=on(p.s).filter(q=>q!==p).sort(byGlass)
+  const lane=[defense[0],defense[1],attack[0],attack[1],defense[2]]
+  g.ft.lane290=lane.filter(Boolean).map(q=>q.s*g.n+q.slot)
+  let behind=6
   for (let q of g.ps) {
     resetMotion(q)
     q.vx = q.vz = q.jump = q.jt = q.follow = 0
+    const slot=lane.indexOf(q)
+    const j=slot>=0 ? slot : q===p ? -1 : behind++
     let k = j % 2 ? 1 : -1
     q.x =
       dir(p.s) *
-      (g.rim - (q === p ? 4.44 : j < 6 ? 0.8 + motionMath.floor(j / 2) * 1.18 : j === 8 ? 8.45 : 6.6))
+      (g.rim - (q === p ? 4.44 : j < 6 ? 0.8 + motionMath.floor(j / 2) * 1.18 : j >= 8 ? 8.45 : 6.6))
     q.z = q === p ? 0 : k * (j >= 6 ? 3.1 : 2.3)
-    if (q !== p) j++
     q.ang = motionMath.atan2(target(p.s).x - q.x, -q.z)
   }
   if (p.s === 0 && !g.lock) g.control = g.ps.indexOf(p)
@@ -6946,9 +6987,7 @@ function shoot(p, timing, released = false) {
     lastTouch: blocked ? def : p,
     a,
     time: 0,
-    dur: blocked
-      ? 0.36
-      : dunk
+    dur: dunk && !blocked
         ? dunk.duration
         : clamp(
             (0.602 + d * 0.071 + (fl ? 0.21 : 0)) *
@@ -6957,9 +6996,9 @@ function shoot(p, timing, released = false) {
             1.71,
           ),
     b: {
-      x: T.x + err * motionMath.cos(off),
-      y: blocked ? 1.3 : made ? 3.05 : 3.05 + motionMath.sqrt(0.136 ** 2 - (err - 0.23) ** 2),
-      z: err * motionMath.sin(off),
+      x: blocked ? T.x : T.x + err * motionMath.cos(off),
+      y: blocked || made ? 3.05 : 3.05 + motionMath.sqrt(0.136 ** 2 - (err - 0.23) ** 2),
+      z: blocked ? 0 : err * motionMath.sin(off),
     },
     made,
     value,
@@ -7154,81 +7193,20 @@ function resolve(f) {
   g.loose = true
   if (!f.airball && !f.blocked && (!f.track || f.iron)) g.shot = g.bt ? 14 : g.pro ? 14 : g.col ? 20 : 30
   g.passFrom = null
-  if (f.track && !f.blocked) {
-    const { vx, vy, vz } = f.out
-    const dur = (vy + motionMath.sqrt(vy * vy + 19.62 * motionMath.max(0.001, g.ball.y - 1.48))) / 9.81
-    const x = g.ball.x + vx * dur,
-      z = g.ball.z + vz * dur
-    g.flight = {
-      kind: 'loose',
-      p,
-      lastTouch: f.lastTouch || p,
-      spin: f.spin,
-      time: 0,
-      a: { ...g.ball },
-      dur,
-      b: {
-        x: g.halfcourt ? x : clamp(x, -g.half + 0.25, g.half - 0.25),
-        z: g.halfcourt ? z : clamp(z, -7.15, 7.15),
-        y: 1.48,
-      },
-    }
-    return
+  if(f.blocked) return spill290(f,blockImpulse290(f,g.ball))
+  if(f.track) return spill290(f,f.out)
+  // Fallback for an off-target heave or a shot without a sampled rim path.
+  const v = velocity290(f)
+  if(!f.airball) {
+    const hx=f.b.x-g.rim*dir(p.s), hz=f.b.z
+    const factor=1-.23/(norm2(hx,hz)||1)
+    const nx=hx*factor/.136, nz=hz*factor/.136, ny=(f.b.y-3.05)/.136
+    const push=motionMath.max(0,-1.59*(v.vx*nx+v.vy*ny+v.vz*nz))
+    v.vx=clamp(.65*v.vx+push*nx,-6.2,6.2)
+    v.vz=clamp(.65*v.vz+push*nz,-5.8,5.8)
+    v.vy=clamp(.8*v.vy+push*ny,.62,3.4)
   }
-  let rim = target(p.s),
-    hx = f.b.x - rim.x,
-    hz = f.b.z,
-    rl = motionMath.hypot(hx, hz) || 1
-  let nx = (hx * (1 - 0.23 / rl)) / 0.136,
-    nz = (hz * (1 - 0.23 / rl)) / 0.136,
-    ny = (f.b.y - 3.05) / 0.136
-  let vx = (f.b.x - f.a.x) / f.dur,
-    vz = (f.b.z - f.a.z) / f.dur,
-    vy = (f.b.y - f.a.y) / f.dur - 4.905 * f.dur
-  if (f.airball) {
-    let dur = (2 * (g.ball.y - 1.48)) / (motionMath.sqrt(vy * vy + 19.62 * (g.ball.y - 1.48)) - vy)
-    g.flight = {
-      kind: 'loose',
-      p,
-      lastTouch: f.lastTouch || p,
-      time: 0,
-      a: { ...g.ball },
-      dur,
-      b: { x: g.ball.x + vx * dur, y: 1.48, z: g.ball.z + vz * dur },
-    }
-    return
-  }
-  let push = motionMath.max(0, -1.59 * (vx * nx + vy * ny + vz * nz))
-  vx = clamp(0.65 * vx + push * nx, -6.2, 6.2)
-  vz = clamp(0.65 * vz + push * nz, -5.8, 5.8)
-  vy = f.blocked ? 1.84 : clamp(0.8 * vy + push * ny, 0.62, 3.4)
-  let dur = (vy + motionMath.sqrt(motionMath.max(1, vy * vy + 19.62 * (g.ball.y - 1.48)))) / 9.81
-  if (f.blocked) {
-    vx = -dir(p.s) * 3
-    vz *= 0.72
-  }
-  let endX = g.ball.x + vx * dur,
-    endZ = g.ball.z + vz * dur,
-    glass = (g.rim + 0.25) * dir(p.s)
-  let bank = endX * dir(p.s) > g.rim + 0.25 && motionMath.abs(g.ball.z) < 0.93
-  if (bank) endX = glass - (endX - glass) * 0.62
-  g.flight = {
-    kind: 'loose',
-    p,
-    lastTouch: f.lastTouch || p,
-    time: 0,
-    a: { ...g.ball },
-    dur,
-    b: {
-      x: g.halfcourt ? endX : clamp(endX, -g.half + 0.29, g.half - 0.29),
-      y: 1.48,
-      z: g.halfcourt ? endZ : clamp(endZ, -7.1, 7.1),
-    },
-    blocked: f.blocked,
-    bank,
-    glass,
-    vx,
-  }
+  spill290(f,v)
 }
 function fly(dt) {
   const shot=g.flight, rise=shot.rise278
@@ -7245,6 +7223,13 @@ function fly(dt) {
     if (!shot.airball) launchArc270(shot,rise.delta,rise.clean,rise.seed)
   }
   if (g.flight.scoop && finishScoop270(g.flight, dt)) return
+  if(shot.kind==='shot' && shot.blocked) {
+    // A release block starts at the shooting hand, even for a long jumper.
+    // Skip any artificial leg from the hand to the far basket.
+    shot.time=0
+    g.ball={...shot.a}
+    return resolve(shot)
+  }
   let f = g.flight,
     q = f.q,
     a = f.a,
@@ -7261,10 +7246,6 @@ function fly(dt) {
     if (f.type === 'Tip') return contestTip(f, o, t)
   }
   if (f.kind === 'check') return
-  if (f.bank) {
-    let x = f.a.x + f.vx * f.time
-    o.x = (x - f.glass) * dir(f.p.s) > 0 ? f.glass - (x - f.glass) * 0.62 : x
-  }
   if (f.type === 'Dunk' && f.carry && carryDunk270(f, o, t)) return
   if (
     f.kind === 'shot' &&
@@ -7296,44 +7277,14 @@ function fly(dt) {
       f.blocked = true
       f.airball = false
       f.made = false
-      f.b = { ...o }
-      f.dur = f.time
+      // Keep the incoming segment and the original duration for its velocity.
       flash('Block · ' + d.name)
       resolve(f)
       return
     }
   }
-  if (
-    f.kind === 'loose' &&
-    !f.badPass &&
-    o.y > 1.48 &&
-    o.y < 3.02 &&
-    (b.y - a.y) / f.dur + 4.905 * f.dur * (1 - 2 * t) < 0
-  ) {
-    let w = null,
-      best = 0
-    for (let p of g.ps) {
-      let above = p.h * 1.186 + p.jump - o.y,
-        reach = 0.51 + 0.11 * p.jump + 0.061 * (p.h - 1.87) + (boardSkill(p) - 70) * 0.0026,
-        d = dist(p, o)
-      if (above < 0 || d > reach || p.jump < 0.082 || p.follow > 0.28) continue
-      let score = above * 0.52 + reach - d + boardSkill(p) * 0.0039
-      if (score > best) {
-        best = score
-        w = p
-      }
-    }
-    if (w) {
-      if (touchOut270(f, w)) return
-      w.reb++
-      secureCatch26(w, o)
-      sound('catch', 0.8, w)
-      flash('Rebound · ' + w.name, 0.81)
-      g.crossed = w.x * dir(w.s) > 0
-      return
-    }
-  }
-  if (f.kind === 'loose' && o.y <= 1.481 && recoverBall26(f, o)) return
+  if (f.kind==='loose' && (o.y<=1.481 || (f.badPass && f.deflected && o.y<2.4) || (!f.badPass && o.y<3.02 &&
+      (b.y-a.y)/f.dur + 4.905*f.dur*(1-2*t)<0)) && recoverBall26(f,o)) return
   if (t < 1) return
   if (f.kind === 'shot') resolve(f)
   else if (f.kind === 'pass') {
@@ -7383,6 +7334,8 @@ function fly(dt) {
       p: f.p,
       lastTouch: f.lastTouch || f.p,
       poke: f.poke,
+      deflected:f.deflected,
+      freeAge290:(f.freeAge290||0)+f.dur,
       hops: (f.hops || 0) + 1,
       badPass: f.badPass,
       blocked: f.blocked,
@@ -7398,40 +7351,264 @@ function fly(dt) {
   }
 }
 
-// Only athletes who can physically reach this point on the current tick
-// compete. Tall players and rebound ratings break close contests.
+// Read only the current flight segment. In particular the pursuit and
+// jumper logic cannot see the shot grade, planned rim impulses, or result.
+function velocity290(f) {
+  const a = f.track?.[f.segment || 0]
+  if (a) return { vx:a.vx, vz:a.vz, vy:a.vy - 9.81*(f.time-a.t) }
+  return {
+    vx:(f.b.x-f.a.x)/f.dur, vz:(f.b.z-f.a.z)/f.dur,
+    vy:(f.b.y-f.a.y)/f.dur + 4.905*f.dur - 9.81*f.time
+  }
+}
+// A block redirects the incoming velocity at the hand. The angle to the
+// defender, relative motion and how far over the ball the palm reaches
+// distinguish a glancing tip from a stuff. No second roll of the shot.
+function blockImpulse290(f, o) {
+  const d = f.lastTouch, v = velocity290(f)
+  const dx = o.x-d.x, dz = o.z-d.z
+  const length = norm2(dx,dz)
+  const nx = length>.045 ? dx/length : motionMath.sin(d.ang)
+  const nz = length>.045 ? dz/length : motionMath.cos(d.ang)
+  const rx = v.vx-d.vx, rz = v.vz-d.vz
+  const into = motionMath.max(0,-nx*rx-nz*rz)
+  const square = clamp(into/motionMath.max(1.6,norm2(rx,rz)),0,1)
+  const over = d.h*1.174+d.jump-o.y
+  const palm = easeMotion((over+.055)/.41)
+  const rising = d.jt>0 ? clamp(9.81*(d.jt-d.flightTime*.5),-2,2) : 0
+  const power = clamp(.28*square+.57*palm+.14*(blockSkill(d)-45)/54-.042*rising,0,1)
+  const tangent = .68-.24*power
+  const impulse = into*(tangent+.18+.16*power)+.73+1.77*power
+  const vx = v.vx*tangent + nx*impulse + d.vx*.29
+  const vz = v.vz*tangent + nz*impulse + d.vz*.29
+  const vy = clamp(v.vy*(.53-.38*power)+rising*.47-.32-5.16*power,-5.7,3.5)
+  const cap = (5.1 + 2.33*power)/motionMath.max(.01,motionMath.hypot(vx,vy,vz))
+  const scale = motionMath.min(1,cap)
+  return { vx:vx*scale, vy:vy*scale, vz:vz*scale }
+}
+// One uninterrupted parabola to the floor. The landing point is allowed
+// to lie outside the court. A boundary whistle needs actual floor contact.
+function spill290(f,v) {
+  const a = {...g.ball}, {vx,vy,vz} = v
+  const dur = motionMath.max(.02,(vy+motionMath.sqrt(vy*vy+19.62*motionMath.max(0,a.y-.126)))/9.81)
+  g.flight = {
+    kind:'loose', p:f.p, lastTouch:f.lastTouch||f.p,
+    a, time:0, dur, b:{x:a.x+vx*dur,y:.126,z:a.z+vz*dur},
+    spin:f.blocked ? [-vz*3, (vx-vz)*.9, vx*3] : f.spin,
+    blocked:!!f.blocked, deflected:!!f.blocked
+  }
+}
+function clearOut290(f,o) {
+  const b=f.b
+  if (!b || b.y>.16 || f.type==='Tip') return -1
+  const past = motionMath.max(motionMath.abs(b.x)-g.half,motionMath.abs(b.z)-7.62,g.halfcourt ? -b.x : -Infinity)
+  if(past<=.03) return -1
+  // An earlier, uncontested rebound is still worth securing. Yield only
+  // when the boundary is the next likely contact, with a margin for error.
+  const near = motionMath.min(g.half-motionMath.abs(o.x),7.62-motionMath.abs(o.z),g.halfcourt ? o.x : Infinity)
+  if(near>1.34 && f.dur-f.time>.33) return -1
+  return 1-(f.lastTouch||f.p).s
+}
+function carryBoard290(p,x,y,z) {
+  const a=p.tipGrip
+  const t=.29-p.secure290
+  const tuck=easeMotion((t-.017)/.218)
+  const free=easeMotion((t-.193)/.097)
+  const sn=motionMath.sin(p.ang), cs=motionMath.cos(p.ang)
+  const side=p.hand*.082
+  const across=a.x+(.305*sn+side*cs-a.x)*tuck
+  const front=a.z+(.305*cs-side*sn-a.z)*tuck
+  const high=a.y+(.696*p.h-a.y)*tuck
+  // Let the shoulders absorb the catch before the ball enters a normal
+  // bounce. Carry the contact point with the airborne player's torso.
+  return {
+    x:x+(p.x+across-x)*(1-free), z:z+(p.z+front-z)*(1-free),
+    y:y+(p.jump+high-y)*(1-free),
+  }
+}
+function secureBoard290(p,o) {
+  const side=(o.x-p.x)*motionMath.cos(p.ang)-(o.z-p.z)*motionMath.sin(p.ang)
+  const one=motionMath.abs(side)>.292 || dist(p,o)>.496
+  secureCatch26(p,o)
+  g.hasBoard290=true
+  p.board290=one ? -1 : 1
+  p.secure290=.29
+  p.caught=.29
+  p.block=p.reach=p.follow=0
+  p.spin=p.move=0
+  p.bounce=.5
+}
+// The catch volume tapers above the head. A flying player cannot scoop
+// from the floor, nor can a defender secure a ball through their back.
 function recoverBall26(f, o) {
   if (floorOut270(o)) return ballOut270(f, o)
-  // A ricochet must clear the contact point before it can be gathered.
-  if (f.deflected && f.time < 0.115) return false
-  let winner = null,
-    best = -Infinity
+  const age = (f.freeAge290||0)+f.time
+  if (f.deflected && age<(f.blocked&&!f.badPass ? .168 : .115)) return false
+  const leave=clearOut290(f,o)
+  let winner=null, best=-Infinity
   for (const p of g.ps) {
-    const y = o.y - p.jump
-    if (y < 0.09 || (p.jump > 0.085 && y < p.h * 0.38)) continue
-    const d = dist(p, o),
-      reach = clamp(p.h * 0.324 - 0.136 * motionMath.abs(y / p.h - 0.67), 0.44, 0.696)
-    if (d > reach) continue
-    const skill = f.badPass ? controlSkill(p) : boardSkill(p)
-    const score = reach - d + (skill - 70) * 0.003
-    if (score > best) {
-      winner = p
-      best = score
-    }
+    const y=o.y-p.jump, dx=o.x-p.x, dz=o.z-p.z
+    if (y<.09 || (p.jump>.085&&y<p.h*.38) || dx*dx+dz*dz>.51 ||
+        (!f.badPass && f.blocked && p===f.lastTouch && age<.234)) continue
+    if(!manual(p) && (p.s===leave || boundaryContact(p))) continue
+    const forward=dx*motionMath.sin(p.ang)+dz*motionMath.cos(p.ang)
+    if(forward< (y<p.h*.46 ? -.255 : -.18)) continue
+    const high=y>p.h*.88
+    if(high && (p.follow>.28 || y>p.h*1.182 || (p.jump<.05&&y>p.h*1.09))) continue
+    const skill=f.badPass ? controlSkill(p) : boardSkill(p)
+    const arm=p.h*.33+.094, rise=motionMath.max(0,y-p.h*.834)
+    const maxReach=motionMath.sqrt(motionMath.max(0,arm*arm-rise*rise)) + .13
+    const reach=motionMath.min(maxReach,clamp(p.h*.327-.127*motionMath.abs(y/p.h-.67)
+      +(skill-70)*.0013 + (high?.035:0),.44,.694))
+    const d=norm2(dx,dz)
+    if(d>reach) continue
+    const score=reach-d + .082*forward + (skill-70)*.0036 + .112*(p.massScale-1)
+      + p.box*.074 + (high?.09*p.jump:0)
+    if(score>best){ winner=p; best=score }
   }
-  if (!winner) return false
-  if (touchOut270(f, winner)) return true
-  const intercepted = f.badPass && winner.s !== f.p.s
-  if (intercepted) {
-    const thief = f.lastTouch?.s === winner.s ? f.lastTouch : winner
+  if(!winner) return false
+  if(touchOut270(f,winner)) return true
+  const intercepted=f.badPass && winner.s!==f.p.s
+  if(intercepted){
+    const thief=f.lastTouch?.s===winner.s ? f.lastTouch : winner
     thief.stl++
     f.p.to++
-  } else if (!f.badPass) winner.reb++
-  secureCatch26(winner, o)
-  sound(intercepted ? 'strip' : 'catch', 0.8, winner)
-  flash((f.badPass ? 'Recovery · ' : 'Rebound · ') + winner.name, 0.8)
-  g.crossed = winner.x * dir(winner.s) > 0
+  } else if(!f.badPass) winner.reb++
+  secureBoard290(winner,o)
+  sound(intercepted?'strip':'catch',.8,winner)
+  flash((f.badPass?'Recovery · ':'Rebound · ')+winner.name,.8)
+  g.crossed=winner.x*dir(winner.s)>0
   return true
+}
+// Plan once per simulation tick. The lead pursuer for each team attacks
+// the descending arc, with nearby players available for a second effort.
+// Everyone else holds an outlet or a defensive lane instead of piling on.
+function readBoards290(dt) {
+  const f=g.flight, o=g.ball
+  const shot=f?.kind==='shot'
+  const live=f && (shot || f.kind==='loose') && f.type!=='Tip' && f.time>=0 &&
+    !g.pr && !f.fouledBy && !(g.ft&&g.ft.left>1) && !f.carry
+  if(!live && !g.hasBoard290) return
+  let running=false
+  for(const p of g.ps) {
+    p.seal290=0
+    if(p.secure290>0) {
+      if(p!==g.owner || g.meter || p.cpuRise>0 || p.move>0) {
+        p.board290=p.secure290=p.caught=0
+        p.tipGrip=null
+      } else {
+        p.secure290=motionMath.max(0,p.secure290-dt)
+        p.board290=motionMath.sign(p.board290)*easeMotion(p.secure290/.18)
+        if(p.secure290) running=true
+        else p.tipGrip=null
+      }
+    } else if(p.board290) {
+      p.board290=motionMath.sign(p.board290)*motionMath.max(0,motionMath.abs(p.board290)-dt*6.7)
+      if(p.board290) running=true
+    }
+  }
+  g.hasBoard290=!!live||running
+  if(!live || !f.a || !f.b || !f.dur) return
+  const read=f.read290??={goals:[],lead:[null,null],best:[Infinity,Infinity],committed:[0,0]}
+  const {vx,vy,vz}=velocity290(f)
+  const first=shot && !f.segment
+  const rimX=g.rim*dir(g.attack)
+  const leave=shot?-1:clearOut290(f,o)
+  read.committed[0]=read.committed[1]=0
+  read.best[0]=read.best[1]=Infinity
+  read.lead[0]=read.lead[1]=null
+  read.leave=leave
+  let k=0
+  for (const p of g.ps) {
+    const goal=read.goals[k++]??={}
+    const skill=boardSkill(p)
+    const lift=clamp(.543+(skill-70)*.0024,.46,.618)
+    const peak=jumpPeak270(p,lift)
+    const rise=motionMath.sqrt(peak/4.905)+.043
+    const maxY=p.h*1.142+peak
+    const discriminant=vy*vy+19.62*(o.y-maxY)
+    const high=discriminant>=0 && !f.badPass && !f.blocked && !(f.hops>0)
+    const meet=high?maxY:motionMath.min(p.h*.67,o.y)
+    let eta=(vy+motionMath.sqrt(motionMath.max(0,vy*vy+19.62*(o.y-meet))))/9.81
+    eta=clamp(eta,0,motionMath.max(0,f.dur-f.time)+.24)
+    // Prior to first contact, read a likely fall just outside the rim.
+    // Recalculate immediately after impact using the real outgoing speed.
+    const travel=first?motionMath.min(eta,f.dur-f.time):eta
+    let x=o.x+vx*travel, z=o.z+vz*travel
+    const air=shot&&f.airball
+    if(first && !air) {
+      x=rimX
+      z=0
+      eta=(vy+motionMath.sqrt(motionMath.max(0,vy*vy+19.62*(o.y-3.05))))/9.81+.19
+    }
+    const side=p.s, dx=x-p.x,dz=z-p.z
+    const gap=norm2(dx,dz), d=motionMath.max(.01,gap)
+    const chase=motionMath.min(.41,eta)
+    const miss=norm2(dx-p.vx*chase,dz-p.vz*chase)
+    if (p.jt>.104 && p.follow<=0 && p.block<=0 && miss<.66 && p.jt>eta-.036) read.committed[side]++
+    const away=side===leave&&!manual(p)
+    goal.x=x;goal.z=z;goal.gap=gap;goal.eta=eta
+    goal.high=high;goal.manual=manual(p)
+    goal.jump=high && eta<=rise+.009 && eta>.084 && p.follow<.19 &&
+      miss< (first && !air ? .79 : .55+(skill-70)*.0019) && !p.jt && !away
+    goal.lift=lift
+    // A seal requires an opponent behind the rebounder. Box width and
+    // resistance still use the normal contact solver, never a position snap.
+    const q=man(p)
+    if (q && side!==g.attack && !f.badPass && !p.jt && !away &&
+        gap<2.35 && dist(q,p)<1.39 && (p.x-q.x)*dx+(p.z-q.z)*dz > .11*d) {
+      p.seal290=clamp(.8+(skill-70)*.005+(p.massScale-1)*.36,.55,1)
+    }
+    if(away) continue
+    if(!goal.manual) {
+      const race=.61*gap+.39*miss-.007*(skill-70)-.32*(p.h-1.9)-.15*p.box
+      if(race<read.best[side]) {read.best[side]=race;read.lead[side]=p.slot}
+    }
+    if(p.follow>.21 || o.y<.09 || (shot && (vy>0 || eta>.3))) continue
+    // Initiate the reach before contact and choose the side of the ball.
+    // A one-handed snare uses the same physical volume as the two-hand catch.
+    const ready=miss<.83 && eta<.25 || (!shot && dist(p,o)<.94 && o.y<p.h+p.jump+.23)
+    if(ready && (p.jt>0||!high||eta<.14)) {
+      const across=dx*motionMath.cos(p.ang)-dz*motionMath.sin(p.ang)
+      if(motionMath.abs(p.board290||0)<.02) {
+        if(motionMath.abs(across)>.08) p.hand=motionMath.sign(across)
+        p.board290=motionMath.abs(across)>.27 || miss>.47 ? -.01:.01
+      }
+      p.board290=motionMath.sign(p.board290)*motionMath.min(1,motionMath.abs(p.board290)+dt*13.4)
+    }
+  }
+}
+function boardPlan290(p,f) {
+  const r=f.read290
+  if(!r) return null
+  const b=r.goals[p.s*g.n+p.slot]
+  if(!b) return null
+  const shot=f.kind==='shot'
+  if(r.leave===p.s){
+    const dx=p.x-g.ball.x,dz=p.z-g.ball.z,m=norm2(dx,dz)
+    if(m>1.34)return [p.x,p.z,0]
+    const away=.72/motionMath.max(.38,m)
+    return [clamp(p.x+dx*away,g.halfcourt?.53:-g.half+.53,g.half-.53),clamp(p.z+dz*away,-7.09,7.09),3.2]
+  }
+  const lead=r.lead[p.s]===p.slot
+  // A teammate already on the way up has priority. Leave one player
+  // grounded for a tip or a second bounce instead of synchronizing jumps.
+  if (b.jump && (lead || b.gap<.61) && !r.committed[p.s] && jump(p,b.lift,.043)) r.committed[p.s]++
+  if(shot && b.eta>.46) return null
+  if(!lead && b.gap>1.44) {
+    if(shot) return null
+    const spacing=motionMath.max(0,b.gap-2.32)/b.gap
+    return [p.x+(b.x-p.x)*spacing*.32,p.z+(b.z-p.z)*spacing*.32,3.15]
+  }
+  // Plant in front of the anticipated point rather than running through it.
+  const stand=b.high ? .21 : .12
+  const u=motionMath.max(0,1-stand/motionMath.max(.01,b.gap))
+  const save=r.leave===1-p.s
+  const edge=save ? .36 : clamp(.38+norm2(p.vx,p.vz)*.035,.38,.62)
+  return [
+    clamp(p.x+(b.x-p.x)*u,g.halfcourt?edge:-g.half+edge,g.half-edge),
+    clamp(p.z+(b.z-p.z)*u,-7.62+edge,7.62-edge),lead?5.8:4.4
+  ]
 }
 
 // Team decisions run at a lower frequency than the fixed 90 Hz physics.
@@ -7597,6 +7774,64 @@ function showHelp272(c, attack, defense, o, rim, previous) {
     }
   }
 }
+// Choose roles from the actual break once players turn up court. A center
+// who just rebounded may trail it and a wing can already be at the rim.
+// Retain each lane until the ball gets ahead, instead of crossing the ball.
+function lanes290(c,attack,defense,o,rim) {
+  c.recover290=null
+  const d=dir(g.attack)
+  if(!o || g.n<3 || g.halfcourt || g.pattern || dist(o,rim)<=10.88) {
+    c.lanes290=null
+    return
+  }
+  let lanes=c.lanes290
+  if(!lanes || lanes.lead!==o) {
+    const ready=attack.filter(q=>q!==o)
+    let runner, best=-Infinity
+    for(const q of ready) {
+      const quality=(q.x+q.vx*.26)*d-motionMath.abs(q.z)*.39+
+        .046*(q.finish-70)+.64*q.tools.screen
+      if(quality>best){best=quality;runner=q}
+    }
+    const wings=ready.filter(q=>q!==runner).sort((a,b)=>a.z-b.z)
+    const singleHigh=wings.length===1 && wings[0].z>=0
+    lanes=c.lanes290={lead:o,runner,low:singleHigh?null:wings[0],high:wings.length>1||singleHigh?wings.at(-1):null,
+      side:o.z>0?-1:1}
+  }
+  // When a guard is beaten in transition one weak-side defender protects
+  // the lane until the guard catches up. Never redirect a human defender.
+  if(c.zone||!c.primary|| (o.x-c.primary.x)*d<1.05 || d*o.vx<1.1) return
+  const stop={x:o.x+d*3.78,z:o.z*.5}
+  let best=Infinity
+  for(const q of defense) {
+    if(q===c.primary || manual(q)) continue
+    const assignment=attack[c.match[q.slot]]
+    if(dist(assignment,rim)<3.01) continue
+    const score=dist(q,stop)+(assignment===lanes.runner?1.27:0)-q.tools.paint*.61
+    if(score<best){best=score;c.recover290=q}
+  }
+}
+// A short roll offers a pocket pass against a deep drop. Leave a clear
+// lane to the rim when nobody is waiting there, even late in the clock.
+function rollRead290(a,rim,defense) {
+  const d=dir(a.handler.s), s=-a.side
+  const finish={x:rim.x-d*1.18,z:s*1.18}
+  if(g.shot<3.05 || !defense.some(p=>dist(p,finish)<1.4)) return null
+  const pocket={x:rim.x-d*3.7,z:s*1.97}
+  if(g.ps.some(p=>p!==a.screener && dist(p,pocket)<1.65)) return null
+  return pocket
+}
+// A mismatch is a small tie-breaker among safe passes, never permission
+// to pass through a defender. Overlaps matter only near the catch point.
+function matchupRead290(p,r,range,space) {
+  if(!r||space>2.85) return 0
+  if(range<3.47) {
+    const seal=(p.h-r.h)*2.36 + (p.massScale-r.massScale)*.55 + (p.finish-r.def)*.01
+    return clamp(seal,-.34,.41)
+  }
+  const faceUp=.012*(p.speed-r.speed)+.009*(p.handleRating-r.def)
+  return clamp(faceUp||0,-.23,.28)
+}
 function teamRead() {
   const o = g.owner,
     s = g.attack,
@@ -7641,6 +7876,10 @@ function teamRead() {
     if (g.t - a.since > giveUp || (a.planted && g.t - a.planted > hold)) {
       a.roll = true
       if (a.pop && g.n === 5) a.outlet = arcSpot269(q, a.z - a.side * 2.88)
+      if (!a.pop && g.n===5) {
+        a.pocket290=rollRead290(a,rim,defense)
+        a.dive290=g.t+.68
+      }
       g.screen = 1.73
     }
     // Switch like-sized assignments as the screen is met. Slower
@@ -7664,7 +7903,13 @@ function teamRead() {
   }
 
   c.zone = zone
+  const oldHelp=c.help, oldRotate=c.rotate
   c.help = c.rotate = c.gap = null
+  // Keep the weak-side big out of the driver's path as the ball changes
+  // hands near the middle. Do not chase every bobble across the paint.
+  const lead=o||receiver
+  if (lead && (!c.weak290 || motionMath.abs(lead.z)>.93))
+    c.weak290=lead.z>0?-1:1
   const previousShow = c.showOwner === o ? c.show : null
   c.show = null
   c.showOwner = o
@@ -7684,6 +7929,7 @@ function teamRead() {
       }
     }
   } else c.primary = defense[c.match.indexOf((o || receiver)?.slot)]
+  lanes290(c,attack,defense,lead,rim)
   if (!o || !c.primary || zone || g.n < 3) return
   const gap = dist(o, rim),
     trail = dist(c.primary, rim) - gap
@@ -7704,7 +7950,7 @@ function teamRead() {
     const watch = attack[c.match[p.slot]]
     const risk = dist(watch, rim) < 2.18 ? 1.2 : watch.shoot > 82 && watch.z * o.z > 0 ? 1.44 : 0
     const cost = dist(p, helpPos) + risk - (p.def - 70) * 0.026 - (p.h - 1.91) * 1.64 -
-      p.tools.paint * 1.7
+      p.tools.paint * 1.7 - (oldHelp===p ? .26 : 0)
     if (cost < best) {
       best = cost
       c.help = p
@@ -7715,7 +7961,10 @@ function teamRead() {
   best = 6.9
   for (const p of defense) {
     if (p === c.help || p === c.primary || manual(p)) continue
-    let cost = dist(p, c.gap) + (dist(attack[c.match[p.slot]], rim) < 2.34 ? 2.3 : 0)
+    const guardOf=attack[c.match[p.slot]]
+    const exposed=dist(guardOf,rim)<2.34 ? 2.3 :
+      guardOf.z*o.z>0 && guardOf.shoot>82 ? .62:0
+    let cost = dist(p, c.gap)+exposed-(p===oldRotate ? .28:0)
     if (cost < best) {
       best = cost
       c.rotate = p
@@ -7730,6 +7979,7 @@ function supportSpot(p, o, rim) {
     if (!a.roll) return [a.x, a.z, a.planted ? 0 : 5.91]
     if (a.outlet) return [a.outlet.x, a.outlet.z, 5.38]
     if (a.pop) return [rim.x - d * (col3() - 0.65), -a.side * 3.69, 5.38]
+    if (a.pocket290 && g.t<a.dive290) return [a.pocket290.x,a.pocket290.z,5.46]
     return [rim.x - d * 1.18, -a.side * 1.18, 5.67]
   }
   if (a?.cutter === p) {
@@ -7748,7 +7998,7 @@ function supportSpot(p, o, rim) {
   // Clear the driving lane. Away from the ball, a non-shooting
   // big holds the dunker spot until his teammate rolls or cuts.
   if (j === 4 && style !== 1 && !a && !driving && p.finish >= p.shoot) {
-    z = (ball.z > 0 ? -1 : 1) * 2.24
+    z = (g.coverage?.weak290 || (ball.z > 0 ? -1 : 1)) * 2.24
     m = 1.17
   }
   if (j >= 3 && (style === 1 || p.shoot >= p.finish)) z = side * 6.94
@@ -7766,8 +8016,33 @@ function supportSpot(p, o, rim) {
       m += 0.14 * ball.z * side
     }
   }
+  // Lift away from the defender covering two shooters. Keep the dunker
+  // available and leave the called screen/cut routes alone.
+  const c=g.coverage
+  if(driving && !a && c?.rotate && c.match[c.rotate.slot]===p.slot &&
+      g.n===5 && j>0 && p.shoot>=p.finish-4) {
+    const room=clamp((dist(p,c.rotate)-1.15)/1.62,0,1)
+    if(j>=3) m+=1.24*room
+    else z+=.77*room*side
+  }
   // Transition: one runner goes straight to the rim, wings fill the sides.
   const openFloor = dist(ball, rim) > 10.88
+  const lanes=g.coverage?.lanes290
+  if(openFloor && lanes && lanes.lead===ball && !a) {
+    const deep=g.rim-.98
+    const lead=ball.x*d
+    // No retreat for a player already ahead. The fourth runner stays
+    // above the break as a pressure release instead of filling the paint.
+    if(p===lanes.runner) return [deep*d,1.24*lanes.side,5.98]
+    const wing=lanes.low===p ? -1 : lanes.high===p ? 1 : 0
+    if(wing) {
+      const ahead=motionMath.max(lead+4.55,p.x*d+2.6)
+      const wide=p.z*wing>4.78 || ball.z*wing>2.85
+      return [d*motionMath.min(deep-.86,ahead),wing*(wide?6.01:4.57),5.98]
+    }
+    const stay=clamp(motionMath.max(p.x*d+1.74,lead-1.42),-g.half+.97,g.rim-col3()-.71)
+    return [d*stay,lanes.side*2.36,p.x*d>=lead?3.53:5.98]
+  }
   if (openFloor && j === 4 && !a) {
     m = 1.42
     z = side * 1.23
@@ -7802,6 +8077,7 @@ function readPass(o, goal) {
       len = motionMath.max(0.01, dx * dx + dz * dz)
     let gap = 9,
       lane = 9,
+      marker = null,
       crowded = false
     for (const p of defense) {
       // The first defender can be right on the release point. Project each
@@ -7816,7 +8092,8 @@ function readPass(o, goal) {
         now = norm2(x - u * dx, z - u * dz),
         later = norm2(px - v * dx, pz - v * dz)
       lane = motionMath.min(lane, later, now + 0.28 * u)
-      gap = motionMath.min(gap, norm2(x - dx, z - dz), norm2(px - dx, pz - dz) + 0.1)
+      const reach=motionMath.min(norm2(x-dx,z-dz),norm2(px-dx,pz-dz)+.1)
+      if(reach<gap){gap=reach;marker=p}
       // A cutter closing into a defender or a closeout at release leaves
       // no safe overhead angle. Keep the dribble and read the next option.
       if (later < 0.45 && (v > 0.71 || (v < 0.2 && now < 0.38) || p.jump > 0.14)) crowded = true
@@ -7830,6 +8107,8 @@ function readPass(o, goal) {
       (range < 2.57 ? 2.16 : 0) +
       ((range < 4.26 ? q.finish : q.shoot) - 70) * 0.054 +
       (roller ? 1.42 : 0) +
+      matchupRead290(q,marker,range,gap) +
+      (run && lane>1.09 && gap>1.55 && (q.x-o.x)*dir(o.s)>2.9 ? .37 : 0) +
       (g.staff274 && !o.s ? coachPass274(q, gap, lane) : 0) +
       (range >= col3() && q.shoot >= 74 && gap > 1.95 ? 0.77 : 0) -
       motionMath.max(range - 7.5, 0) * 0.51 -
@@ -7861,7 +8140,7 @@ function cpuPlan(p, dt) {
     z = p.z,
     v = 4.35,
     follow = g.flight?.kind === 'pass' && g.flight.q === p
-  if (g.ft || g.inbound) return [x, z, 0]
+  if (g.inbound || (g.ft && !g.flight?.read290)) return [x, z, 0]
   if (follow) {
     const a = g.flight
     if (a.runOn) {
@@ -7874,6 +8153,10 @@ function cpuPlan(p, dt) {
     }
     if (a.style === 'Alley-oop' && a.dur - a.time < 0.235 && p.jt <= 0) jump(p, 0.71, 0.027)
     return [a.b.x, a.b.z, 4.6]
+  }
+  if(g.flight?.read290){
+    const goal290=boardPlan290(p,g.flight)
+    if(goal290) return goal290
   }
   if (g.flight?.kind === 'shot' && !g.pr) {
     let r = target(g.attack),
@@ -7899,20 +8182,8 @@ function cpuPlan(p, dt) {
         jump(p, 0.457 + (boardSkill(p) - 70) * 0.0023)
       return [b.x, b.z, 5.62]
     }
-    if (dist(p, b) < 6 || g.flight.hops) {
-      x = b.x
-      z = b.z
-      v = 5.8
-      if (
-        !g.flight.hops &&
-        dist(p, b) < 1.08 &&
-        g.flight.dur - g.flight.time < 0.527 &&
-        g.ball.y > 2.28 &&
-        p.follow < 0.2
-      )
-        jump(p, 0.548 + (boardSkill(p) - 70) * 0.0023)
-    }
-    return [x, z, v]
+    // A fresh spill can be created between the two player updates.
+    return [b.x, b.z, 5.8]
   }
   if (g.clear && o === p) {
     const opp = opponent(p)
@@ -8020,7 +8291,19 @@ function cpuPlan(p, dt) {
         x += (g.flight.b.x - q.x) * lead
         z += (g.flight.b.z - q.z) * lead
       }
+      if (p===c?.recover290 && o && !ballSide && !help) {
+        const tag=clamp((dist(c.primary,o)-1.05)*.23,0,.52)
+        x+=(o.x+dir(o.s)*3.78-x)*tag
+        z+=(o.z*.5-z)*tag
+      }
       if (o === q) {
+        // Take a shoulder on a post-up, then return to a square contest.
+        // A smaller defender fronts slightly farther toward the help side.
+        if(m<3.45 && !help && !g.meter && !q.cpuRise && gap<1.7 && !g.clear) {
+          const shade=(motionMath.sign(q.z)||q.hand)*clamp(.058+(q.h-p.h)*.22,.024,.102)
+          x+=q.z/m*shade
+          z+=(rim.x-q.x)/m*shade
+        }
         let anticipate = 0.065 + clamp((p.def - 60) * 0.0018, 0, 0.066) +
           p.tools.perimeter * (m > 3.4 ? 0.13 : 0) - 0.022 * perimeter
         anticipate *= 1 - 0.82 * closeout
@@ -8120,6 +8403,7 @@ function cpuPlan(p, dt) {
         motionMath.min(2.32, g.touches * 0.43) +
         (m < 3.1 ? 1.86 : 0) +
         (p.shoot - 70) * 0.043 +
+        matchupRead290(p,opponent(p),m,open) +
         (g.handlerTime < 0.86 ? 0.76 : 0) -
         motionMath.min(g.handlerTime, 3) * 0.23
       if (
@@ -8385,6 +8669,7 @@ function step(dt, meterTick278) {
     }
   }
   if (g.owner?.lineForm && advanceLineShot(g.owner, dt)) return
+  readBoards290(dt)
   const chase=chaseValid276()
   for (let p of g.ps) {
     p.lunge = (p.lunge || 0) - dt
@@ -8473,7 +8758,10 @@ function step(dt, meterTick278) {
         vx = (dx * 5.18) / m
         vz = (dz * 5.18) / m
       }
-    } else if ((!active || g.flight?.type === 'Tip') && !g.pr && !g.ft) {
+    } else if ((!active || g.flight?.type === 'Tip') && !g.pr &&
+        (!g.ft || (g.flight?.read290 && g.ft.lane290?.includes(p.s*g.n+p.slot)))) {
+      // Only players assigned to lane spaces may pursue the last free
+      // throw on release. Keep the shooter and perimeter at their marks.
       let [x, z, v] = cpuPlan(p, dt),
         m = motionMath.hypot(x - p.x, z - p.z)
       v = motionMath.min(v, m * 4) / motionMath.max(0.01, m)
@@ -8877,53 +9165,171 @@ function selectInboundPlay(s, index) {
     a.play = index
     a.called = a.t
     a.switched = false
+    a.routes290 = null
     inboundRead(a)
   }
   return true
 }
-// Depth is measured into the court. Width runs across the baseline or along
-// the sideline. Mirror both axes so the same routes work from either end.
+// All inbound routes use local court coordinates. Width points into the
+// open side, including on a sideline near a corner or the division line.
 function inboundSpot(a, depth, width) {
-  const p = a.p,
-    d = dir(a.s),
-    side = motionMath.sign(p.z) || 1
+  const p = a.p, d = dir(a.s), side = motionMath.sign(p.z) || 1
   let x, z
   if (a.baseline) {
     x = p.x - motionMath.sign(p.x) * depth
-    z = side * (clamp(motionMath.abs(p.z), 1.6, 4) - width)
+    z = side * (clamp(motionMath.abs(p.z), 1.6, 4.53) - width)
   } else {
-    x = clamp(p.x, -g.half + 5.1, g.half - 5.1) + (p.x * d > g.half - 5 ? -d : d) * width
+    const along = p.x * d
+    if (a.front) {
+      const sign = along <= g.half * .5 ? 1 : -1
+      const anchor = clamp(along, 3.0, g.half - 2.97)
+      const room = sign > 0 ? g.half - .94 - anchor : anchor - 1.05
+      x = d * (anchor + sign * width * motionMath.min(1, room / 6.3))
+    } else x = d * (motionMath.max(along, -g.half + 3.06) + width)
     z = p.z - side * depth
   }
-  x = d * clamp(x * d, a.front ? 1.02 : -g.half + 0.92, g.half - 0.92)
+  x = d * clamp(x * d, a.front ? 1.02 : -g.half + .92, g.half - .92)
   return { x, z: clamp(z, -6.73, 6.73) }
 }
-function inboundRoute(a, i) {
-  const u = a.t - a.called
-  if (a.play === 1 && i === 0) {
-    if (u < 0.62) return inboundSpot(a, 6.4, 2.65)
-    if (u < 1.92) return inboundSpot(a, 2.8, -1.96)
-    return inboundSpot(a, 3.95, 4.45)
+// Check the passing window before committing to a stop. Don't keep
+// reversing direction frame by frame when two lanes are nearly tied.
+function showToBall290(a, i, ...points) {
+  const q = a.cuts[i], p = a.p
+  let best = -Infinity, result
+  for (let j=0;j<points.length;j+=2) {
+    const spot = inboundSpot(a,points[j],points[j+1])
+    const x=spot.x-p.x, z=spot.z-p.z, len=x*x+z*z
+    let hand=1.74, lane=1.24, room=2.47
+    for (const r of a.guards) {
+      const rx=r.x+.19*r.vx-p.x, rz=r.z+.19*r.vz-p.z
+      const t=clamp((x*rx+z*rz)/len,.08,1)
+      hand=motionMath.min(hand,norm2(rx-x,rz-z))
+      lane=motionMath.min(lane,norm2(rx-t*x,rz-t*z))
+    }
+    for (let n=0;n<a.cuts.length;n++) {
+      if(n===i) continue
+      room=motionMath.min(room,dist(a.cuts[n],spot),dist(a.routes290[n]||a.cuts[n],spot))
+    }
+    const run=dist(q,spot)
+    const value=1.14*lane+.74*hand+1.16*room-.09*run-
+      1.42*motionMath.max(0,1.8-run)-j*.04
+    if(value>best){best=value;result=spot}
   }
-  if (a.play === 2 && i < 2) {
-    if (g.n === 2) return inboundSpot(a, 10.45, 4.75)
-    return i === 0 ? inboundSpot(a, 4.16, 6.45) : inboundSpot(a, 3.27, -1.72)
+  return result
+}
+function inboundRoute(a,i) {
+  // Initial stagger keeps the near guard, weak-side outlet and screener
+  // in different lanes even in a short frontcourt.
+  if (!a.routes290) return inboundSpot(a,[4.32,6.28,8.87,5.86][i],[.03,5.47,.48,2.15][i])
+  return a.routes290[i]
+}
+// A called set has a first read, a counter and a safety release. Once
+// the set breaks down, the guards alternate between showing to the ball
+// and back-cutting a denial. The same read works on both ends.
+function inboundCuts290(a) {
+  const u=a.t-a.called, last=a.cuts.length-1
+  if (!a.routes290) {
+    a.routes290=[]
+    a.beats290=[]
+    a.pin290=null
+    a.lift290=null
+    a.leave290=null
+    a.switched=false
   }
-  if (a.play === 3) {
-    if (i === a.cuts.length - 1) return u < 1.8 ? inboundSpot(a, 4.46, 2.44) : inboundSpot(a, 6.7, -0.64)
-    if (i === 0) return u < 0.82 ? inboundSpot(a, 3.62, 2.32) : inboundSpot(a, 2.6, 5.07)
+  const spots=a.routes290
+  const set=(i,key,next)=> {
+    if(a.beats290[i]===key) return
+    a.beats290[i]=key
+    spots[i]=next()
   }
-  // Free movement and safety outlets drift, then show back toward the ball.
-  const depth = [4.8, 6.2, 9.45, 8.53][i],
-    wide = [-0.85, 5.3, 1.44, 6.72][i]
-  return inboundSpot(
-    a,
-    depth + 0.86 * motionMath.sin(2.72 * u + i),
-    wide + 1.07 * motionMath.sin(2.05 * u + i * 2),
-  )
+  const cross=a.play===2 && last>0
+  const curl=a.play===3 && last>0
+  const fade=a.play===2 && last===0
+  const q=a.cuts[0], big=a.cuts[last]
+  if(curl) {
+    // A sideline denial can put the defender directly in the screener's
+    // path. Plant on the high shoulder, then have the cutter come behind.
+    const highPin=!a.baseline && a.front && dir(a.s)*a.p.x<=g.half*.5
+    if(!a.pin290) a.pin290=highPin?inboundSpot(a,5.48,3.14):inboundSpot(a,4.11,2.17)
+    // The guard waits for a planted screen. A delayed pick becomes a slip.
+    if(a.lift290==null && ((dist(big,a.pin290)<.34 && norm2(big.vx,big.vz)<1.11) || u>.95)) {
+      a.lift290=u
+      a.leave290=motionMath.min(2.02,u+.89)
+    }
+    const held=a.lift290==null ? 0 : u-a.lift290
+    if(a.lift290==null) set(0,0,()=>highPin?inboundSpot(a,5.89,1.71):inboundSpot(a,5.16,.91))
+    else if(held<.43) set(0,1,()=>highPin?inboundSpot(a,6.37,3.97):inboundSpot(a,4.95,3.16))
+    else if(held<1.22) set(0,2,()=>showToBall290(a,0,2.64,4.97,3.27,5.94))
+    if(a.leave290==null||u<a.leave290) set(last,0,()=>a.pin290)
+    else if(u<a.leave290+.79) set(last,1,()=>showToBall290(a,last,6.52,.1,6.91,2.95))
+    if(!a.switched && held>.14 && dist(q,big)<1.65 && a.guards[last].def>=70)
+      a.switched=true
+  } else if(cross) {
+    if(u<.45) {
+      set(0,0,()=>inboundSpot(a,4.1,1.84))
+      set(1,0,()=>inboundSpot(a,5.75,3.51))
+    } else if(u<1.47) {
+      set(0,1,()=>showToBall290(a,0,3.94,6.18,3.38,5.29))
+      set(1,1,()=>showToBall290(a,1,4.09,-1.72,5.02,-1.38))
+    }
+  } else if(fade) {
+    if(u<.39) set(0,0,()=>inboundSpot(a,3.06,1.27))
+    else if(u<1.85) set(0,1,()=>inboundSpot(a,10.45,4.75))
+  } else {
+    if(u<.51) set(0,0,()=>inboundSpot(a,6.08,1.69))
+    else if (u<1.36) set(0,1,()=>{
+      const mark=a.guards[0]
+      const overplay=dist(mark,q)<1.15 && dist(mark,a.p)<dist(q,a.p)-.42
+      return overplay && !a.play
+        ? showToBall290(a,0,7.15,-1.57,7.28,3.58)
+        : showToBall290(a,0,2.86,-1.81,3.42,-1.34)
+    })
+  }
+  for(let i=0;i<=last;i++){
+    if(!i && u<(curl ? (a.lift290??1)+1.22 : cross?1.47 : fade?1.85:1.36)) continue
+    if(i===1 && cross && u<1.47) continue
+    if(i===last && curl && u<(a.leave290??2.02)+.79) continue
+    if(i===1 && !cross && u<1.45) {
+      // In the curl set, lift to the high side to clear the screen.
+      if(u<.55) set(i,0,()=>inboundSpot(a,7.86,4.51))
+      else set(i,1,()=>curl ? showToBall290(a,i,7.29,6.23,8.37,2.71)
+        : showToBall290(a,i,3.77,6.05,4.64,4.33))
+      continue
+    }
+    if(i===2 && u<1.51) {
+      if(u<.54) set(i,0,()=>inboundSpot(a,9.18,-1.78))
+      else set(i,1,()=>showToBall290(a,i,6.82,-1.82,7.43,1.66,7.5,4.12))
+      continue
+    }
+    if(i===3 && !curl && u<1.43) {
+      if(u<.6) set(i,0,()=>inboundSpot(a,7.38,3.8))
+      else set(i,1,()=>showToBall290(a,i,8.56,5.99,9.4,2.4,5.84,3.88))
+      continue
+    }
+    const beat=motionMath.max(0,motionMath.floor((u-1.41-.09*i)/.83))
+    set(i,3+beat,()=>{
+      const show=!(beat%2)
+      if(i===0) return show ? showToBall290(a,i,3.24,2.4,2.66,4.78,3.34,-1.66)
+        : showToBall290(a,i,6.78,1.26,5.9,-1.57,5.61,5.82)
+      if(i===1) return show ? showToBall290(a,i,6.44,6.20,6.84,-1.4,5.13,3.31)
+        : showToBall290(a,i,3.3,-1.7,3.45,6.03,2.64,3.25)
+      if(i===2) return show ? showToBall290(a,i,8.68,-1.68,8.37,3.28,9.24,1.4)
+        : showToBall290(a,i,6.16,.45,5.91,-1.59,6.24,4.92)
+      return show ? showToBall290(a,i,5.48,4.26,5.74,-1.15,4.86,6.28)
+        : showToBall290(a,i,8.4,5.82,8.13,.26,9.31,2.87)
+    })
+  }
 }
 function inboundMark(a, i) {
-  if (i === a.cuts.length) return inboundSpot(a, 1.61, 0)
+  if (i === a.cuts.length) {
+    // The on-ball defender shades the nearest passing lane, without
+    // abandoning the inbounder when the sideline is close to midcourt.
+    if (a.baseline) return {
+      x:a.p.x-motionMath.sign(a.p.x)*1.64,
+      z:clamp(a.p.z+.55*motionMath.cos(a.p.ang),-6.75,6.75),
+    }
+    return {x:a.p.x+.55*motionMath.sin(a.p.ang),z:a.p.z-motionMath.sign(a.p.z)*1.64}
+  }
   const swap = a.switched && (i === 0 || i === a.cuts.length - 1)
   const q = a.cuts[swap ? a.cuts.length - 1 - i : i],
     d = dir(a.s)
@@ -9028,10 +9434,10 @@ function inboundRead(a) {
     const score =
       -alignment * 19 +
       motionMath.min(gap, 3) * 1.4 -
-      motionMath.max(0, 0.97 - lane) * 2.05 -
-      distance * 0.265 +
-      (!i && a.play ? 1.21 : 0) +
-      (a.target === q ? 0.16 : 0)
+      motionMath.max(0, 0.97 - lane) * 2.32 -
+      distance * 0.224 +
+      (!i && a.play ? .92*easeMotion((gap-.57)/.58)*easeMotion((lane-.17)/.45) : 0) +
+      (a.target === q ? .25 : 0)
     if (score > high) {
       high = score
       a.target = q
@@ -9049,8 +9455,12 @@ function inboundRead(a) {
 function inboundStep(a, dt) {
   const p = a.p
   const roller = a.cuts.at(-1)
-  if (a.play === 3 && a.t - a.called > 0.51 && dist(a.cuts[0], roller) < 1.65 && a.guards.at(-2).def >= 70)
-    a.switched = true
+  const u=a.t-a.called
+  // Assess the set as a unit, before updating any position on either team.
+  if (!a.routes290 || a.t>=a.read290) {
+    inboundCuts290(a)
+    a.read290=a.t+.052
+  }
   for (const q of g.ps) {
     if (q === p) continue
     const def = q.s !== a.s
@@ -9060,6 +9470,29 @@ function inboundStep(a, dt) {
     const v = motionMath.min(def ? 4.02 : 4.96, dist(q, goal) * (def ? 3.18 : 4.9)) / (norm2(dx, dz) || 1)
     dx *= v
     dz *= v
+    // Take a shoulder past a denial instead of driving directly into
+    // the defender until the set expires. Preserve the existing speed cap.
+    if (!def && !manual(q)) {
+      const speed=norm2(dx,dz)
+      if(speed>1.7) {
+        const tx=dx/speed,tz=dz/speed
+        let turn=0
+        for (const r of a.guards) {
+          const rx=r.x-q.x, rz=r.z-q.z
+          const front=rx*tx+rz*tz, across=rx*tz-rz*tx
+          if(front<.24 || front>1.5 || motionMath.abs(across)>.755) continue
+          const bend=(motionMath.sign(across)||dir(a.s))*
+            easeMotion((1.52-front)/.65)*easeMotion((.76-motionMath.abs(across))/.59)
+          if(motionMath.abs(bend)>motionMath.abs(turn)) turn=bend
+        }
+        if(turn) {
+          const side=turn*1.35
+          const pace=speed/motionMath.sqrt(1+side*side)
+          dx=(tx-tz*side)*pace
+          dz=(tz+tx*side)*pace
+        }
+      }
+    }
     if (manual(q)) {
       const [x, z] = moveInput(q.s)
       if (x || z) {
@@ -9068,7 +9501,9 @@ function inboundStep(a, dt) {
       }
     }
     drivePlayer(q, dt, dx, dz, manual(q), false)
-    if (a.play === 3 && q === roller && dist(q, goal) < 0.41) q.pick = 1
+    if (q===roller && a.pin290 && (a.leave290==null || u<a.leave290) &&
+        norm2(q.vx,q.vz)<1.08 && dist(q,a.pin290)<.4)
+      q.pick=motionMath.min(1,q.pick+dt*12)
   }
   contactStep()
   for (const q of g.ps) {
@@ -9410,6 +9845,7 @@ function resetMotion(p) {
   p.takeoffOut = null
   p.lineForm = 0
   p.lineTiming = null
+  p.board290=p.secure290=p.seal290=0
   p.shotImpact = p.tipGrip = p.dribbleStart = null
   p.pushTime = p.cutLoad = p.steerX = p.steerZ = 0
   p.scanAt = 0
@@ -9433,6 +9869,10 @@ function resetMotion(p) {
   p.seeking = false
   p.feet = null
   p.gaze = 0
+  p.shuffle290 = undefined
+  p.axis290 = p.spinTarget290 = p.cadence290 = null
+  p.shuffleDir290 = -1
+  p.plantLoad290 = p.brace290 = p.spinExit290 = 0
   p.floorThree = null
   p.tempo = 0
   p.hit = 0
@@ -9526,6 +9966,19 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
   const underRim = marker < 1.04 && (planting || (p.follow > 0 && p.finishType === 'Layup'))
   if (underRim) facing = layupFacing270(p, marker, facing)
   const inputSpeed = norm2(vx, vz)
+  if (p.spin > 0 && (!ball || planting || p.passing > 0)) {
+    // Pass, gather or strip mid-pivot. Hand off the *current* body
+    // orientation to normal steering before discarding the twist.
+    p.ang += angleDelta(p.ang + spinYaw290(p),p.ang)
+    p.spinExit290 = .044
+    p.spin = 0
+    p.axis290 = null
+  }
+  const pivot = p.spin > 0 && motion
+  const pivotU = pivot ? clamp(1-p.spin/p.moveTime,0,1) : 0
+  const guardLoad = stance && !g.tip && !g.ft && !g.check && !diving ? 1 : 0
+  p.shuffle290 = (p.shuffle290 ?? guardLoad) + (guardLoad - (p.shuffle290 ?? guardLoad)) *
+    motionMath.min(1,dt*(guardLoad ? 12.5 : 9.8))
   // Detect a real stick change instead of a deflection off a defender.
   // Track the previous input direction for keyboards and analog sticks.
   let exit = 0
@@ -9563,10 +10016,24 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
         f = 2.8 * easeMotion((u - 0.52) * 4)
         break
       }
-      case 'Spin':
-        f = 2.35 * push
-        side *= 0.8
+      case 'Spin': {
+        // Inside foot brakes, the other foot sweeps around, then re-drive.
+        // Keep the player's stick live throughout and never add an impulse
+        // directly to velocity. We still use the ordinary traction solver.
+        const axis = p.axis290 ?? p.ang
+        sx = motionMath.sin(axis)
+        sz = motionMath.cos(axis)
+        const load = easeMotion(u/.27)*(1-easeMotion((u-.38)/.43))
+        const plant = motionMath.sin(pi*clamp(u/.31,0,1))
+        const sweep = motionMath.sin(pi*easeMotion((u-.1)/.83))
+        const release = motionMath.sin(pi*clamp((u-.48)/.52,0,1))
+        const steer = 1 - .47*load
+        vx *= steer
+        vz *= steer
+        side = p.hand*((2.2 + 1.28*p.handle)*sweep - .46*plant)
+        f = .68*push + 1.66*release - .59*plant
         break
+      }
       case 'Behind back':
         f = 1.8 * push
         side *= 0.88
@@ -9678,7 +10145,14 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     const traction = gain * (0.83 + 0.17 * tiring) * support * absorb
     let thrust = (start + (stopping - start) * braking) * lateral * traction
     if (stance) thrust *= 1 + p.tools.perimeter * (0.35 + 0.48 * cut)
-    if (motion) thrust += 2.65 + 3.48 * p.handle
+    if (motion) thrust += (2.65 + 3.48 * p.handle) * (pivot ? .62 : 1)
+    // Turn and brake with a load-bearing foot. The extra force comes
+    // on the plant rather than instantly at the first stick sample.
+    const changeLoad = motionMath.max(cut,brake*.84) * easeMotion((sp-1.1)/2.55)
+    if (changeLoad && !planting && !diving && !p.jt) {
+      const resistance = .105 + .056*p.mobilityLoad + (stance ? .028 : 0)
+      thrust *= 1 + changeLoad * (footSupport ? .029*p.plantLoad290 - resistance*(1-p.plantLoad290) : -.08)
+    }
     // A lower speed limit alone would let heavier players stop and turn
     // sooner. Apply the load to the push, plant and redirect as well.
     thrust *= 1 - p.mobilityLoad * (0.138 + 0.063 * cut)
@@ -9721,6 +10195,11 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     p.vx += dx * applied
     p.vz += dz * applied
   }
+  const decel = -(dx*p.vx + dz*p.vz)*applied / (dt*motionMath.max(.16,sp))
+  const hinge = motionMath.abs(p.vx*dz-p.vz*dx)*applied / (dt*motionMath.max(.16,sp))
+  const load290 = onGround && !planting ? easeMotion((motionMath.max(decel,hinge)-2.2)/9.6) : 0
+  p.plantLoad290 += (load290-p.plantLoad290) * motionMath.min(1,dt*(load290>p.plantLoad290 ? 21 : 10))
+  p.brace290 = motionMath.max(0,p.brace290 - dt*6)
   p.x += p.vx * dt
   p.z += p.vz * dt
   let speed = norm2(p.vx, p.vz),
@@ -9742,13 +10221,24 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
   )
   // A rendered box-out eases away for several frames. Its tiny residual
   // value must never lock the torso to the basket on the next possession.
-  const protect = def && g.loose && marker < 3.1 && sp < 2.5 && (!active || grip)
+  const protect = def && p.seal290>0 && sp<2.65 && !p.jt && (!active || grip)
+  const grab290 = !ball && p.board290 && p.follow<=0 && !planting && g.loose
   // Turn once there is real velocity to follow, including a light stick
   // walk. During a hard reversal keep the planted foot until the push.
   const moving = speed > 1.08 || (ball && inputSpeed > 0.32 && speed >= 0.75 * inputSpeed)
   const travelling = moving && !protect && !planting && !stance && p.follow <= 0 &&
     !motion && !diving && p.passing <= 0
   if (travelling) facing = motionMath.atan2(p.vx, p.vz)
+  if (pivot) {
+    const axis = p.axis290 ?? p.ang
+    const exitYaw = speed > .72 ? motionMath.atan2(p.vx,p.vz) : facing
+    facing = axis + angleDelta(exitYaw,axis)*easeMotion((pivotU-.63)/.37)
+  } else if (stance && !g.loose && !grip && marker<2.9 && speed>.42) {
+    // Open the hips to the pursuit side without losing sight of the ball.
+    const lateral = (p.vx*motionMath.cos(facing)-p.vz*motionMath.sin(facing))/speed
+    facing += lateral*.23*easeMotion((speed-.42)/3.1)
+  }
+  if(grab290) facing=motionMath.atan2(g.ball.x-p.x,g.ball.z-p.z)
   if (p.passing > 0) facing = p.passAngle
   const foulRun=g.chase276
   if (p===foulRun?.q && dist(p,foulRun.o)<1.4)
@@ -9757,17 +10247,31 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
     turnRate = (planting ? 15 : stance ? 10.4 : 8.9 + 2.3 * p.handle) * jitter
   const swivel =
     !def && p.pushTime && !motion && onGround ? 1 + 0.34 * p.handle * easeMotion(p.pushTime / 0.16) : 1
+  if (pivot) turnRate = 2.6 + 3.6*easeMotion((pivotU-.68)/.32)
+  if (p.spinExit290>0) {
+    // The final pivot step already turned the body this tick. Ease the
+    // new steering in across the next four steps without delaying input.
+    turnRate *= easeMotion(1-p.spinExit290/.044)
+    p.spinExit290 = motionMath.max(0,p.spinExit290-dt)
+  }
   if (!planting && !p.passing) turnRate *= 1 - 0.09 * p.mobilityLoad
   p.ang += clamp(yaw * dt * 15, -turnRate * dt, turnRate * dt) * swivel * (onGround ? 1 : underRim ? 0.48 : 0.16)
   let sn = motionMath.sin(p.ang),
     cs = motionMath.cos(p.ang)
   p.bank += (clamp((p.impulseX * cs - p.impulseZ * sn) * 0.094, -0.105, 0.105) - p.bank) * change
   p.drive += (clamp((p.impulseX * sn + p.impulseZ * cs) * 0.091, -0.092, 0.11) - p.drive) * change
+  if (!planting && !diving && p.follow <= 0 && onGround) {
+    const brace = p.plantLoad290
+    const wrap = pivot ? motionMath.sin(TAU*pivotU)*p.hand : 0
+    p.bank += (.048*wrap + .021*p.turn*brace + .039*p.hit*(p.bump||0)) * change
+    p.bend = clamp(p.bend + (.23*brace+.14*p.brace290+.21*motionMath.abs(wrap))*change,0,1)
+    p.drive += .023*change*easeMotion((speed-3.8)/3.4)*(1-p.shuffle290)
+  }
   let eye = ball ? target(p.s) : g.ball
   const glance = ball && travelling ? 0.17 : 0.51
   p.gaze +=
     (clamp(angleDelta(motionMath.atan2(eye.x - p.x, eye.z - p.z), p.ang), -glance, glance) - p.gaze) * change
-  p.box += ((protect ? 1 : 0) - p.box) * change
+  p.box += ((protect ? p.seal290 : 0) - p.box) * change
   p.pick +=
     ((g.pattern?.planted && !g.pattern.roll && p === g.picker && speed < 1.4 ? 1 : 0) - p.pick) * change
   const liftTime = p.cpuRise>0 ? 1-p.cpuRise/(marker < 2.55 ? .22 : .31) : g.charge/(g.zoneShot?.aim || .65)
@@ -9775,14 +10279,19 @@ function drivePlayer(p, dt, vx, vz, active, sprint) {
   p.gather += (gather-p.gather)*motionMath.min(1,dt*22)
   if (ball && !planting && !g.ft) {
     p.previousBounce = p.bounce % 1
-    if (motion && p.trick !== 'Hesitation' && p.trick !== 'Stepback') p.bounce = 0.5 + 1 - p.move / p.moveTime
+    if (p.secure290>.054) p.bounce=.5
+    else if (motion && p.trick !== 'Hesitation' && p.trick !== 'Stepback') p.bounce = 0.5 + 1 - p.move / p.moveTime
     else
       p.bounce =
         (p.bounce % 1) + dt * p.form.tempo * (1.49 + speed * 0.113 + 0.19 * p.handle + (motion ? 0.52 : 0))
   }
 }
 function contactMass274(p) {
-  return p.massScale *
+  // A low, balanced defender can absorb more of a body check than
+  // one still sprinting sideways. The same mass split drives separation.
+  const stance = (p.shuffle290 || 0) * (1 - easeMotion((norm2(p.vx,p.vz)-.72)/3.1))
+  const leverage = stance * (p.feet && (p.feet[0].lift<.016 || p.feet[1].lift<.016) ? .085 : 0)
+  return p.massScale * (1 + leverage) *
     (1 + (p.pick * 3.8 + p.box * 1.4) * p.tools.screen + (p.defense || 0) * 0.45) *
     (p.jump > 0.03 ? 0.72 : 1)
 }
@@ -9842,7 +10351,13 @@ function separateBodies274(pass) {
             speed: motionMath.min(incoming, closing),
           }
       }
-      let impulse = incoming * (incoming > 2.65 ? 1.075 : 1)
+      // Soft tissue absorbs head-on impacts. A glancing blow only
+      // redirects the closing component, preserving momentum downcourt.
+      let impulse = incoming * (1 + .044 * easeMotion((incoming-2.25)/2.1))
+      if (incoming > .85) {
+        p.brace290 = motionMath.max(p.brace290 || 0,clamp(incoming*wp*.38,0,1))
+        q.brace290 = motionMath.max(q.brace290 || 0,clamp(incoming*wq*.38,0,1))
+      }
       p.vx -= nx * impulse * wp
       p.vz -= nz * impulse * wp
       q.vx += nx * impulse * wq
@@ -9861,10 +10376,12 @@ function separateBodies274(pass) {
 // Stance is anchored in world coordinates. A foot can change its placement
 // only during the swing or in the air. The last step finishes even at zero speed.
 function footwork(p, dt, walking275=false) {
+  const rotating = p.spin > 0 && p.moveTime > 0
+  const heading = p.ang + (rotating ? spinYaw290(p) : 0)
   let H = p.h / 1.87,
     v = norm2(p.vx, p.vz),
-    sn = motionMath.sin(p.ang),
-    cs = motionMath.cos(p.ang),
+    sn = motionMath.sin(heading),
+    cs = motionMath.cos(heading),
     slide = (p.vx * cs - p.vz * sn) / motionMath.max(1, v),
     def = !walking275 && p.s !== g.attack && !g.loose ? clamp((5.35 - v) * 0.58, 0, 1) : 0
   if (!p.feet) {
@@ -9875,7 +10392,7 @@ function footwork(p, dt, walking275=false) {
       x: p.x + s * cs * (0.126 + 0.081 * def) * H,
       z: p.z - s * sn * (0.126 + 0.081 * def) * H,
       lift: 0,
-      yaw: p.ang + s * 0.085,
+      yaw: heading + s * 0.085,
       pitch: 0,
       progress: 1,
     }))
@@ -9897,8 +10414,34 @@ function footwork(p, dt, walking275=false) {
     wide =
       H * (0.129 + 0.079 * p.defense + 0.047 * p.pick + 0.035 * p.bend - 0.032 * motionMath.min(v / 5, 1)),
     knee = jumper ? .11*p.form.hand : (p.hand || 1) * (p.jam === 1 ? 0.21 : p.jam === 4 ? 0.38 : p.follow > 0 && p.peak > 0.49 ? 1 : 0.32)
+  // Use the same stride clock for hip/arm cycling and the next plant.
+  // Short choppy read steps for a slide, a wider base under a hard brake.
+  const change = p.plantLoad290 || 0
+  const shuffle = (p.shuffle290 || 0)*motionMath.abs(p.turn)
+  const shuffleLead = p.turn > 0 ? 1 : 0
+  if (!jumper && !walking275) {
+    const pace = easeMotion((v-.24)/1.4)
+    if (rotating) {
+      span = .176*p.moveTime + .031*easeMotion((v-2)/4.4)
+      wide = .149*H
+    } else {
+      span *= 1 - (.098*change+.075*shuffle) * pace
+      wide += H * (.027*shuffle + .018*change)
+    }
+    if (p.cadence290 && p.stepIn > 0) p.stepIn *= span/p.cadence290
+    // On a stop, settle the trail foot once the lead foot bears weight.
+    if (!air && !rotating && v<=.25 && p.feet[0].progress===1 && p.feet[1].progress===1)
+      p.stepIn=motionMath.min(.033,p.stepIn)
+    if (shuffle>.53 && v<1.9 && p.feet[0].progress===1 && p.feet[1].progress===1 &&
+        p.shuffleDir290!==shuffleLead) {
+      p.nextStep=shuffleLead
+      p.stepIn=motionMath.min(.033,p.stepIn)
+      p.shuffleDir290=shuffleLead
+    } else if (shuffle<.24) p.shuffleDir290=-1
+  }
+  p.cadence290 = span
   p.tempo += (clamp(v / 5.9, 0, 1) - p.tempo) * motionMath.min(1, dt * 16)
-  if (v > 0.12 && !air) p.step += (TAU * dt * v) / stride
+  if (v > 0.12 && !air) p.step += (pi*dt/span)*easeMotion((v-.12)/1.22)
   p.stepIn -= dt
   let offset = 0
   for (let j = 0; j < 2; j++) {
@@ -9907,10 +10450,13 @@ function footwork(p, dt, walking275=false) {
       fore = s * (jumper ? p.form.hand*.054 : (0.04 + 0.03 * p.defense)) * H,
       x = p.x + s * wide * cs + fore * sn,
       z = p.z - s * wide * sn + fore * cs,
-      yaw = p.ang + s * (0.083 + 0.114 * p.defense) + p.hips
+      yaw = heading + s * (0.083 + 0.114 * p.defense) + p.hips
     let dx = a.x - x,
       dz = a.z - z,
       gap = dx * dx + dz * dz
+    a.landed290=false
+    const prevX=a.x, prevZ=a.z
+    if(rotating) { a.plantX290=prevX; a.plantZ290=prevZ }
     if (air) {
       // Carry the actual last stride through takeoff. The trailing knee folds
       // through the apex and the feet reach forward to receive the landing.
@@ -9950,45 +10496,116 @@ function footwork(p, dt, walking275=false) {
       if (a.progress >= 1) {
         let error = motionMath.abs(angleDelta(yaw, a.yaw))
         if (
-          (j === p.nextStep && p.stepIn <= 0 && v > 0.25) ||
-          gap > 0.218 * H * H ||
-          (v <= 0.25 && p.stepIn <= 0 && (gap > 0.009 * H * H || error > 0.37))
+          (j === p.nextStep && p.stepIn <= 0 && (v > 0.25 || rotating)) ||
+          gap > 0.204 * H * H ||
+          (!rotating && error > 1.02 && gap > .027*H*H && p.stepIn<=.062) ||
+          (v <= 0.25 && !rotating && p.stepIn <= 0 && (gap > 0.009 * H * H || error > 0.37))
         ) {
           a.fx = a.x
           a.fz = a.z
           a.oldYaw = a.yaw
           a.progress = 0
-          a.duration = v > 0.25 ? motionMath.max(span * 0.87, 2 * span - (0.758 * H) / v) : 0.146
+          a.duration = rotating ? span*(.96 + .29*easeMotion((v-2)/4.4)) :
+            v > 0.25 ? motionMath.max(span * 0.87, 2 * span - (0.755 * H) / v) : 0.146
           p.nextStep = 1 - j
-          p.stepIn = v > 0.25 ? span : 0.13
+          p.stepIn = v > 0.25 || rotating ? span : 0.13
         }
       }
       if (a.progress < 1) {
-        let time = v > 0.25 ? motionMath.min(a.duration, span * 1.57) : motionMath.min(0.132, a.duration)
+        const time = rotating ? motionMath.min(a.duration,span*1.29) :
+          v > 0.25 ? motionMath.min(a.duration, span * 1.57) : motionMath.min(0.132, a.duration)
+        const start = a.progress===0
         let u = (a.progress = motionMath.min(1, a.progress + dt / time))
+        a.landed290 = u===1
         let fade = easeMotion(u),
           // Shorten the step when changing direction so that the next plant
           // is under the hips instead of reaching across the other leg.
-          toward = motionMath.min((0.377 * H) / motionMath.max(0.5, v), span * 0.36) * (1 - 0.28 * p.bend)
+          toward = motionMath.min((0.33 * H) / motionMath.max(0.5, v), span * 0.34) * (1 - 0.28 * p.bend)
         let lead = toward + (1 - u) * time
         let swing = motionMath.sin(pi * u)
         let lift = (0.035 + 0.205 * motionMath.min(1, v / 5.8) * p.form.rise) * (1 - 0.56 * p.defense)
-        a.x = a.fx + fade * (x + p.vx * lead - a.fx)
-        a.z = a.fz + fade * (z + p.vz * lead - a.fz)
-        a.yaw = a.oldYaw + angleDelta(yaw, a.oldYaw) * fade
-        a.lift = H * lift * swing * (1.21 - 0.47 * u)
+        // Predict the landing once and steer it during swing. The target
+        // freezes before heel strike so the shoe doesn't travel with the hips.
+        let aimX = x, aimZ = z, aimYaw=yaw
+        if (rotating) {
+          const look = time*(1-u) + .036
+          const pivotHeading = heading + angleDelta(p.ang+spinYaw290(p,look),heading)
+          const sx=motionMath.sin(pivotHeading),cz=motionMath.cos(pivotHeading)
+          aimX=p.x + s*wide*cz + fore*sx
+          aimZ=p.z - s*wide*sx + fore*cz
+          aimYaw=pivotHeading + .066*s
+          lead=time*(1-u)+.027
+          lift=.074+.024*motionMath.min(1,v/4)
+        } else if (shuffle>.15) {
+          // Lead foot opens the lane, trailing foot gathers without crossing.
+          lead *= 1 + shuffle * (j===shuffleLead ? .085 : -.19)
+          lift *= 1 - .26*shuffle
+        }
+        aimX+=p.vx*lead
+        aimZ+=p.vz*lead
+        if (start || !Number.isFinite(a.aimX)) {
+          a.aimX=aimX; a.aimZ=aimZ; a.aimYaw=aimYaw
+        } else {
+          const tune=motionMath.min(1,dt*34)*(1-easeMotion((u-.56)/.4))
+          a.aimX+=(aimX-a.aimX)*tune
+          a.aimZ+=(aimZ-a.aimZ)*tune
+          a.aimYaw+=angleDelta(aimYaw,a.aimYaw)*tune
+        }
+        a.x = a.fx + fade * (a.aimX - a.fx)
+        a.z = a.fz + fade * (a.aimZ - a.fz)
+        a.yaw = a.oldYaw + angleDelta(a.aimYaw, a.oldYaw) * fade
+        // Cushion the final quarter of the swing. A long reach on a
+        // tall frame should not lock the knee straight just before contact.
+        a.lift = H * lift * swing * (1.21 - 0.47 * u) * (1 - .3*easeMotion((u-.74)/.26))
         a.pitch = clamp((0.86 - 1.24 * u) * swing * p.tempo * 1.46, -a.lift * 0.95, a.lift * 4.2)
-      } else a.lift = a.pitch = 0
+      } else {
+        // Swivel on the loaded forefoot without translating its contact.
+        if (rotating) a.yaw+=clamp(angleDelta(yaw,a.yaw),-dt*11,dt*11)
+        a.lift = a.pitch = 0
+      }
       dx = a.x - x
       dz = a.z - z
       gap = dx * dx + dz * dz
-      if (gap > 0.255 * H * H) {
+      if (gap > 0.255 * H * H && a.progress < 1) {
         let r = (0.505 * H) / motionMath.sqrt(gap)
         a.x = x + dx * r
         a.z = z + dz * r
       }
     }
+    if (!air && (a.progress < 1 || a.landed290)) {
+      // Retargeting a leg mid-stride cannot pull it across the body in one tick.
+      const mx=a.x-prevX,mz=a.z-prevZ,len2=mx*mx+mz*mz
+      const limit=dt*14.42
+      if (len2>limit*limit) {
+        const scale=limit/motionMath.sqrt(len2)
+        a.x=prevX+mx*scale
+        a.z=prevZ+mz*scale
+      }
+    }
     offset += s * ((a.x - p.x) * sn + (a.z - p.z) * cs)
+  }
+  if (rotating && !air) {
+    // The free shoe sweeps around the post foot rather than through it.
+    // Resolve in sole space with the same proportions used on the mesh.
+    const a=p.feet[0], b=p.feet[1], toe=.055*H
+    const x = b.x-a.x+toe*(motionMath.sin(b.yaw)-motionMath.sin(a.yaw))
+    const z = b.z-a.z+toe*(motionMath.cos(b.yaw)-motionMath.cos(a.yaw))
+    const d2=x*x+z*z
+    const gap=.182*H
+    if (d2<gap*gap) {
+      const moving = b.landed290 ? b : a.landed290 ? a : b.lift>a.lift ? b : a
+      if (moving.progress<1 || moving.landed290) {
+        const sign = moving===b ? 1 : -1
+        // Limit the angular sweep around the support foot. Projecting a
+        // crossing step straight out can flip sides when the toes meet.
+        const ox=x-sign*(moving.x-moving.plantX290), oz=z-sign*(moving.z-moving.plantZ290)
+        const theta=motionMath.atan2(oz,ox)
+        const turn=angleDelta(motionMath.atan2(z,x),theta)
+        const angle=theta+clamp(turn,-dt*60,dt*60)
+        moving.x+=sign*(motionMath.cos(angle)*gap-x)
+        moving.z+=sign*(motionMath.sin(angle)*gap-z)
+      }
+    }
   }
   p.stroke += (clamp(-offset / (0.66 * H), -1, 1) - p.stroke) * motionMath.min(1, dt * (24 - 16 * p.form.lag))
 }
@@ -10989,7 +11606,7 @@ function sendControls(d, force = false, skip280 = 0) {
   else matchMessage(d, input)
 }
 const poseFields =
-  'idx x z vx vz ang step jump jt flightTime load land gather hit bend bank bump hips pick box stroke tempo lunge drive gaze turn defense energy cd move moveTime follow reach spin passing caught hand bounce block cpuRise swipeSide swipeX swipeZ pts ast reb stl blk fgm fga ftm fta threes foul to lineForm jam'.split(
+  'idx x z vx vz ang step jump jt flightTime load land gather hit bend bank bump hips pick box stroke tempo lunge drive gaze turn defense energy cd move moveTime follow reach spin passing caught hand bounce block cpuRise swipeSide swipeX swipeZ pts ast reb stl blk fgm fga ftm fta threes foul to lineForm jam board290 shuffle290'.split(
     ' ',
   )
 const shortNumber = (x) => Math.round((x || 0) * 1000) / 1000
@@ -11305,12 +11922,17 @@ function receiveDuel(d, m, server274 = false, receivedAt = performance.now()) {
 // Animate the away view from the same packet for the torso, planted feet,
 // ball and limbs. Decisions, timers and statistics use host updates directly.
 const tweenPose = new Set(
-  'x z vx vz ang step jump land gather bend bank hips stroke tempo drive gaze turn defense lineForm bounce hit pick box bump'.split(' '),
+  'x z vx vz ang step jump land gather bend bank hips stroke tempo drive gaze turn defense lineForm bounce hit pick box bump board290 shuffle290'.split(' '),
 )
 const poseTweenColumns = poseFields.map((k) => tweenPose.has(k))
 const footAxes = ['x', 'z', 'lift', 'pitch', 'yaw']
 function advanceRemotePose(p, blend) {
   if (!p.netPose) return
+  if (p.spinTarget290 != null) {
+    p.spin += (p.spinTarget290 - p.spin) * blend
+    p.move = p.spin
+    if (blend === 1) p.spinTarget290 = null
+  }
   for (const k of tweenPose) {
     const to = p.netPose[k]
     if (blend === 1) p[k] = to
@@ -11413,6 +12035,8 @@ function applyCourtPacket(m, d, now = performance.now()) {
       norm2(fields[1] - p.x, fields[2] - p.z) < Math.max(1.08, Math.min(3.1, delta * 9 + 0.6))
     g.ps[i] = p
     if (!p.radius) resetMotion(p)
+    // Keep the dribble turn on the same sub-frame as the rendered shoes.
+    const prevSpin = p.spin, prevMove = p.move
     p.netPose = smooth ? (p.cachedPose ??= {}) : null
     for (let j = 1; j < fields.length; j++) {
       const key = poseFields[j]
@@ -11421,6 +12045,12 @@ function applyCourtPacket(m, d, now = performance.now()) {
         p[key] = fields[j]
         if (smooth && poseTweenColumns[j]) p.netPose[key] = fields[j]
       }
+    }
+    p.spinTarget290 = null
+    if (smooth && prevSpin > 0 && p.spin > 0 && trick === 'Spin' && p.trick === trick && p.spin <= prevSpin) {
+      p.spinTarget290 = p.spin
+      p.spin = prevSpin
+      p.move = prevMove
     }
     p.trick = trick
     p.passKind = passKind
@@ -12143,7 +12773,7 @@ document.addEventListener('visibilitychange', resumeBoard)
 addEventListener('online', resumeBoard)
 function sendReady(d) {
   if (!g || d !== duel || d.done) return
-  const msg = { type: 'hello', v: 281, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
+  const msg = { type: 'hello', v: 290, central:!!d.central, ready: d.ready, accepted: !!d.peerReady }
   if(d.ranked && d.pauseSeq) msg.pauseSeq=d.pauseSeq
   msg.bug = preferredBug273(cfg.scorebug)
   if (!g.started || !d.peerAccepted) msg.order = orderFor(d.side)
@@ -12169,7 +12799,7 @@ function updateReady(d, msg) {
   )
 }
 function acceptReady(d, m) {
-  d.versionMismatch = m.v !== 281 || !!m.central !== !!d.central
+  d.versionMismatch = m.v !== 290 || !!m.central !== !!d.central
   if (d.versionMismatch) {
     updateReady(d)
     return
@@ -12602,7 +13232,7 @@ function recordReplay26(force = false) {
   while (frames.length > 665 || frames[0].t < g.t - replaySpan26 - 0.0001) frames.shift()
 }
 const interpolateFields26 =
-  'x z vx vz step bounce stroke defense hips hit bend bump drive tempo turn bank gaze pick box energy caught follow block passing reach cheer jt jump land gather cpuRise lineForm'.split(
+  'x z vx vz step bounce stroke defense hips hit bend bump drive tempo turn bank gaze pick box board290 shuffle290 energy caught follow block passing reach cheer jt jump land gather cpuRise lineForm'.split(
     ' ',
   )
 function replayPose26(frames, t) {
@@ -12636,6 +13266,14 @@ function replayPose26(frames, t) {
     for (const k of interpolateFields26)
       if (Number.isFinite(p[k]) && Number.isFinite(q[k])) o[k] = lerp(p[k], q[k])
     o.ang = angle(p.ang, q.ang)
+    if (p.move > 0 && q.move > 0 && p.trick === q.trick && p.hand === q.hand) {
+      o.move = lerp(p.move, q.move)
+      if (p.spin > 0 && q.spin > 0) o.spin = lerp(p.spin, q.spin)
+    }
+    if (Math.abs(p.bounce - q.bounce) > .5) {
+      const delta = q.bounce - p.bounce
+      o.bounce = (1 + p.bounce + (delta - Math.round(delta)) * mix) % 1
+    }
     if (p.feet && q.feet)
       o.feet = p.feet.map((f, j) => {
         const f2 = q.feet[j]
@@ -15257,6 +15895,17 @@ function inboundChoice26(panel, x, y) {
   if (x < panel.x || x >= panel.x + panel.w) return -1
   return Math.floor((x - panel.x) / panel.cell)
 }
+// Native pickers can leave :focus-within on the field after a pointer
+// selection. Track input modality without blurring or closing the control.
+function focusMode290(pointer) {
+  const root = document.documentElement
+  if (root?.toggleAttribute) root.toggleAttribute('data-pointer290', pointer)
+}
+addEventListener('pointerdown', () => focusMode290(true), true)
+addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey || e.altKey) && /^(Tab|Arrow|Home|End|Page|Enter|Space|Escape)/.test(e.code))
+    focusMode290(false)
+}, true)
 addEventListener('pointerdown', (e) => {
   if (screenID !== 'game' || e.button !== 0) return
   const choice = inboundChoice26(inboundDesk(), e.clientX, e.clientY)
@@ -15708,6 +16357,8 @@ function recordPose(p) {
     vz: p.vz,
     step: p.step,
     spin: p.spin,
+    board290: p.board290 || 0,
+    shuffle290: p.shuffle290 || 0,
     move: p.move,
     moveTime: p.moveTime,
     trick: p.trick,
@@ -15939,6 +16590,7 @@ function pollPad() {
         if (j === 0) choose(currentNav)
         if ([12, 13, 14, 15].includes(j)) highlight(currentNav + (j === 12 || j === 14 ? -1 : 1))
       } else if (down) {
+        focusMode290(false)
         const modal = $('gameSetup24')?.open ? $('gameSetup24') : $('findTeamDialog')
         let a = Array.from(
             (modal?.open ? modal : menu).querySelectorAll('button:not(:disabled),select'),
@@ -16556,7 +17208,7 @@ function attach274(server, verify=membership, warmup=6400) {
 }
 if(require.main===module) {
   const transport=attach274(app)
-  app.listen(port,'0.0.0.0',()=>console.log('The League 2.8.1 listening on port '+port))
+  app.listen(port,'0.0.0.0',()=>console.log('The League 2.9.0 listening on port '+port))
   process.on('SIGTERM',()=>{
     for(const c of transport.wss.clients) c.terminate()
     app.close()
